@@ -6,9 +6,12 @@
 //             + claude /usage 직접 조회(usage-command.json) + 데스크톱 기록 plan-usage-history.json(초기화 시각 없음)
 //             (Claude Code 로그인 토큰은 읽지 않는다)
 //   ChatGPT : `codex app-server` 의 account/rateLimits/read(5분마다) + ~/.codex/sessions 기록에 찍히는 최신 한도
+//   Gemini  : Antigravity CLI `agy -p /quota --output-format json`(5분마다, 모델을 부르지 않는 명령) → ~/.cache/ai-usage/gemini.json
+//             (agy 가 없거나 로그인 전이면 묻지 않는다. 로그인 확인은 자격 증명 관리자에 gemini:antigravity 가 있는지만 본다)
 
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -138,11 +141,12 @@ public static class L10n
     }
 }
 
-/// Name 이 있으면 모델별 한도(예: Claude 의 「Fable」 주간) — 그 이름을 칸 이름으로 쓴다
-public sealed record LimitWindow(string Id, int Minutes, double UsedPercent, DateTimeOffset? ResetsAt, string? Name = null)
+/// Name 이 있으면 모델별 한도(예: Claude 의 「Fable」 주간) — 그 이름을 칸 이름으로 쓴다.
+/// Qualify 면 창 길이도 붙인다(Gemini 의 「Claude·GPT 5시간」「Claude·GPT 주간」처럼 같은 모델 묶음에 창이 둘일 때)
+public sealed record LimitWindow(string Id, int Minutes, double UsedPercent, DateTimeOffset? ResetsAt, string? Name = null, bool Qualify = false)
 {
     /// 「5시간」「주간」(고른 언어로, 언어를 바꾸면 바로 바뀌게 그때그때 만든다) 또는 모델 이름
-    public string Label => Name ?? Fmt.WindowLabel(Minutes);
+    public string Label => Name is null ? Fmt.WindowLabel(Minutes) : Qualify ? $"{Name} {Fmt.WindowLabel(Minutes)}" : Name;
 
     /// 상태 표시줄과 같은 계산(100 - 사용률 내림). 초기화 시각이 지났으면 100.
     public int LeftPercent(DateTimeOffset now) =>
@@ -153,7 +157,7 @@ public sealed class ProviderSnapshot
 {
     internal List<UsageEvent> Observations { get; } = new();
     // Only the alert evaluator consumes these. History always receives the overall windows.
-    internal Dictionary<string, UsageEvent> ModelObservations { get; } = new(StringComparer.Ordinal);
+    internal List<ModelRow> ModelObservations { get; } = new();
     public List<LimitWindow> Windows { get; } = new();
     public IEnumerable<LimitWindow> VisibleWindows(bool showModels) => Windows.Where(w => showModels || w.Name == null);
     public DateTimeOffset? ObservedAt { get; set; }
@@ -447,7 +451,7 @@ public sealed class ClaudeReader
                 var name = key[ModelPrefix.Length..];
                 var window = new LimitWindow(key, 10080, used, J.Epoch(reset), name);
                 if (UsageEvent.From([window], at, "claude", me, ClaudeUsageCommand.HistorySource).FirstOrDefault() is { } observation)
-                    snap.ModelObservations[name] = observation;
+                    snap.ModelObservations.Add(new(name, observation));
                 if (now - at <= TimeSpan.FromHours(1)) snap.Windows.Add(window);
             }
             if (snap.Windows.Any(w => w.Name != null)) seen.Add(at);
@@ -1601,6 +1605,331 @@ public static class ClaudeSettings
     }
 }
 
+// MARK: Gemini(Antigravity)
+
+/// Antigravity CLI `agy -p "/quota" --output-format json` 로 Gemini 한도를 묻는다(맥 판 GeminiQuota 와 같은 규칙).
+/// /quota 는 모델을 부르지 않는 agy 안의 명령이라 한도를 쓰지 않는다. 혹시 모델을 불렀으면(num_turns·토큰 > 0)
+/// 다시는 부르지 않게 끈다(~/.cache/ai-usage/gemini-quota-disabled).
+/// agy 가 없거나 로그인 전이면 묻지 않는다(로그인 창이 뜨지 않게). 로그인은 agy 가 남기는 자격 증명 항목이 있는지만 본다
+/// (Windows: 자격 증명 관리자 gemini:antigravity, 맥: 키체인 gemini/antigravity).
+/// 받은 값은 ~/.cache/ai-usage/gemini.json 에 남긴다. 계정은 agy 기록(--log-file, 읽고 바로 지움)의 이메일 SHA-256 만 남긴다.
+public static class GeminiQuota
+{
+    static string CacheDir => Path.Combine(Paths.Home, ".cache", "ai-usage");
+    public static string ResultPath => Path.Combine(CacheDir, "gemini.json");
+    static string LogPath => Path.Combine(CacheDir, "gemini-agy.log");
+    public static string DisabledPath => Path.Combine(CacheDir, "gemini-quota-disabled");
+    static string WorkDir => Path.Combine(CacheDir, "gemini-quota");
+    internal const string HistorySource = "gemini-quota";
+    /// Antigravity 안의 다른 회사 모델(Claude·GPT) 한도 — 모델별 한도 줄로 보인다
+    public const string OtherModels = "Claude·GPT";
+    static readonly TimeSpan Timeout = TimeSpan.FromSeconds(45);
+
+    static readonly SemaphoreSlim gate = new(1, 1);
+    static volatile string? processStopReason;
+    public static DateTimeOffset? LastCheckedAt { get; private set; }
+    public static string? LastError { get; private set; }
+
+    public sealed record Window(string Id, int Minutes, double Used, double Reset, string? Name);
+    public sealed record Result(List<Window>? Windows, string? Error, bool ModelCalled = false, string? Account = null);
+
+    /// agy 를 까는 곳(공식 설치 스크립트는 ~/.local/bin)과 PATH. 시험할 때는 AIUSAGE_AGY 로 정한다
+    public static string? FindAgy()
+    {
+        if (Environment.GetEnvironmentVariable("AIUSAGE_AGY") is { Length: > 0 } forced) return File.Exists(forced) ? forced : null;
+        var home = Paths.Home;
+        var candidates = new List<string>();
+        string[] names;
+        if (OperatingSystem.IsWindows())
+        {
+            candidates.Add(Path.Combine(home, ".local", "bin", "agy.exe"));
+            names = new[] { "agy.exe", "agy.cmd" };
+        }
+        else
+        {
+            candidates.Add(Path.Combine(home, ".local", "bin", "agy"));
+            candidates.Add("/opt/homebrew/bin/agy");
+            candidates.Add("/usr/local/bin/agy");
+            names = new[] { "agy" };
+        }
+        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            foreach (var name in names)
+                candidates.Add(Path.Combine(dir.Trim('"'), name));
+        // 맥의 cmux 처럼 앱 안에 둔 agy 감싸개(셸 스크립트)는 건너뛴다
+        return candidates.FirstOrDefault(p => !p.Contains(".app/", StringComparison.Ordinal) && File.Exists(p));
+    }
+
+    /// agy 로 로그인했는지 — agy(Go 키링)가 자격 증명 관리자에 두는 일반 자격 증명 「gemini:antigravity」가 있는지만 본다.
+    /// Windows API 는 항목을 읽을 때 내용도 함께 주지만 쓰지 않고 바로 돌려준다. 시험: AIUSAGE_GEMINI_LOGIN=0|1
+    public static bool LoggedIn()
+    {
+        if (Environment.GetEnvironmentVariable("AIUSAGE_GEMINI_LOGIN") is { } forced) return forced == "1";
+        if (!OperatingSystem.IsWindows()) return false;
+        if (!CredRead("gemini:antigravity", 1 /* CRED_TYPE_GENERIC */, 0, out var credential)) return false;
+        CredFree(credential);
+        return true;
+    }
+
+    [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CredRead(string target, int type, int flags, out IntPtr credential);
+
+    [DllImport("advapi32.dll")]
+    static extern void CredFree(IntPtr buffer);
+
+    /// 물어도 되는지. 안 되면 그 이유(창에 보일 글)
+    public static string? BlockedReason()
+    {
+        if (processStopReason is { } reason) return reason;
+        if (File.Exists(DisabledPath)) return T("꺼짐 — /quota 가 모델을 불러 멈췄습니다({0} 를 지우면 다시 켜짐)", DisabledPath);
+        if (FindAgy() is null) return T("Antigravity CLI(agy)를 찾지 못했습니다");
+        if (!LoggedIn()) return T("Antigravity 로그인이 필요합니다 — 터미널에서 agy 를 한 번 실행해 로그인하세요");
+        return null;
+    }
+
+    /// 묻고 결과를 남긴다. 성공하면 null, 아니면 이유. 이미 묻는 중이면 기다리지 않고 null.
+    public static async Task<string?> FetchAsync()
+    {
+        if (BlockedReason() is { } blocked) return LastError = blocked;
+        if (!await gate.WaitAsync(0)) return null;
+        try
+        {
+            var result = await RunAsync();
+            var error = result.Error;
+            if (result.ModelCalled)
+            {
+                try
+                {
+                    Directory.CreateDirectory(CacheDir);
+                    File.WriteAllText(DisabledPath, $"{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss} /quota 가 모델을 불렀다(num_turns·토큰 > 0). 이 파일을 지우면 다시 묻는다.\n");
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    error = T("/quota 가 모델을 불러 이 실행에서 중지했습니다. 중지 파일을 저장하지 못했습니다: {0}", e.Message);
+                    processStopReason = error;
+                }
+            }
+            else if (error is null && result.Windows is { } windows) error = Save(windows, result.Account, DateTimeOffset.Now);
+            LastCheckedAt = DateTimeOffset.Now;
+            LastError = error;
+            return error;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    static void DeleteLog()
+    {
+        try { File.Delete(LogPath); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    static async Task<Result> RunAsync()
+    {
+        if (FindAgy() is not { } exe) return new(null, T("Antigravity CLI(agy)를 찾지 못했습니다"));
+        try { Directory.CreateDirectory(WorkDir); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new(null, T("agy 를 실행하지 못했습니다")); }
+        DeleteLog();
+        try
+        {
+            var start = new ProcessStartInfo
+            {
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = WorkDir,
+                StandardOutputEncoding = Encoding.UTF8,
+            };
+            string[] arguments = ["-p", "/quota", "--output-format", "json", "--print-timeout", "30s", "--log-file", LogPath];
+            if (exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
+            {
+                start.FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
+                start.Arguments = $"/d /s /c \"\"{exe}\" {string.Join(' ', arguments.Select(a => a.Contains(' ') ? $"\"{a}\"" : a))}\"";
+            }
+            else
+            {
+                start.FileName = exe;
+                foreach (var arg in arguments) start.ArgumentList.Add(arg);
+            }
+            using var process = new Process { StartInfo = start };
+            try
+            {
+                process.Start();
+            }
+            catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                return new(null, T("agy 를 실행하지 못했습니다"));
+            }
+            process.StandardInput.Close();  // 입력을 기다리지 않게
+            process.ErrorDataReceived += (_, _) => { };  // 오류 출력이 쌓여 멈추지 않게 비워 둔다
+            process.BeginErrorReadLine();
+            using var timeout = new CancellationTokenSource(Timeout);
+            try
+            {
+                var output = await process.StandardOutput.ReadToEndAsync(timeout.Token);
+                await process.WaitForExitAsync(timeout.Token);
+                var result = Parse(output);
+                return result.Error is null ? result with { Account = AccountInLog() } : result;
+            }
+            catch (Exception e) when (e is OperationCanceledException or IOException or InvalidOperationException)
+            {
+                return new(null, T("agy 가 응답하지 않습니다"));
+            }
+            finally
+            {
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            }
+        }
+        finally
+        {
+            DeleteLog();  // 이메일이 적힌 기록을 남기지 않는다
+        }
+    }
+
+    /// agy 가 남긴 기록에서 로그인한 계정(이메일의 SHA-256 — 이메일 자체는 남기지 않는다)
+    static string? AccountInLog()
+    {
+        string text;
+        try { text = File.ReadAllText(LogPath); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        var match = Regex.Match(text, @"applyAuthResult: email=([^,\s]+)");
+        if (!match.Success) return null;
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(match.Groups[1].Value.ToLowerInvariant())));
+    }
+
+    /// `agy -p /quota --output-format json` 의 출력을 읽는다(시험할 수 있게 따로 둔다)
+    public static Result Parse(string output)
+    {
+        JsonDocument? doc = null;
+        foreach (var raw in output.Split('\n').Reverse())
+        {
+            var line = raw.Trim();
+            if (!line.StartsWith('{')) continue;
+            try { doc = JsonDocument.Parse(line); break; } catch (JsonException) { }
+        }
+        if (doc is null) return new(null, T("agy 의 답을 읽지 못했습니다"));
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return new(null, T("agy 의 답을 읽지 못했습니다"));
+            // 모델을 불렀다면(한도를 썼다면) 값이 맞아도 쓰지 않고 멈춘다
+            var tokens = J.Obj(root, "usage") is { } usage ? J.Number(usage, "total_tokens") ?? 0 : 0;
+            if ((J.Number(root, "num_turns") ?? 0) > 0 || tokens > 0)
+                return new(null, T("/quota 가 모델을 불렀습니다 — 한도를 쓰지 않도록 멈춥니다"), ModelCalled: true);
+            JsonElement? groups = J.Obj(root, "command") is { } command && J.Obj(command, "data") is { } data
+                && data.TryGetProperty("groups", out var list) && list.ValueKind == JsonValueKind.Array ? list : null;
+            if (J.Str(root, "status") != "SUCCESS" || groups is not { } found)
+            {
+                string Text(string name) => root.TryGetProperty(name, out var value) ? value.ToString() : "";
+                var text = $"{Text("error")} {Text("response")}".ToLowerInvariant();
+                if (new[] { "auth", "login", "sign in", "credential" }.Any(text.Contains))
+                    return new(null, T("Antigravity 로그인이 필요합니다 — 터미널에서 agy 를 한 번 실행해 로그인하세요"));
+                return new(null, T("Antigravity 한도를 읽지 못했습니다(agy 업데이트로 바뀌었을 수 있음)"));
+            }
+            var windows = new List<Window>();
+            foreach (var group in found.EnumerateArray())
+            {
+                if (group.ValueKind != JsonValueKind.Object) continue;
+                var buckets = group.TryGetProperty("buckets", out var b) && b.ValueKind == JsonValueKind.Array
+                    ? b.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.Object).ToList() : [];
+                // Gemini 모델 묶음이 칸의 기본 줄, 나머지(Claude·GPT 등)는 모델별 한도 줄
+                var main = buckets.Any(x => (J.Str(x, "id") ?? "").StartsWith("gemini", StringComparison.Ordinal));
+                var groupName = J.Str(group, "name") ?? "";
+                string? name = main ? null
+                    : groupName.Contains("Claude", StringComparison.Ordinal) && groupName.Contains("GPT", StringComparison.Ordinal) ? OtherModels
+                    : groupName.Replace(" models", "", StringComparison.OrdinalIgnoreCase);
+                foreach (var bucket in buckets)
+                {
+                    if (J.Str(bucket, "id") is not { } id || J.Number(bucket, "remaining_fraction") is not { } remaining || !double.IsFinite(remaining)) continue;
+                    var window = (J.Str(bucket, "window") ?? "").ToLowerInvariant();
+                    var minutes = window == "5h" || id.EndsWith("-5h", StringComparison.Ordinal) ? 300
+                        : window == "weekly" || id.EndsWith("-weekly", StringComparison.Ordinal) ? 10_080 : 0;
+                    if (minutes == 0) continue;
+                    // 아직 안 쓴 창은 초기화 시각이 1970-01-01 로 온다 → 모름
+                    var reset = J.Str(bucket, "reset_time") is { } text
+                        && DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)
+                        ? at.ToUnixTimeMilliseconds() / 1000.0 : 0;
+                    var used = Math.Clamp((1 - remaining) * 100, 0, 100);
+                    windows.Add(new(id, minutes, Math.Round(used * 10_000, MidpointRounding.AwayFromZero) / 10_000,
+                                    reset > 946_684_800 ? reset : 0, name is "" ? groupName : name));
+                }
+            }
+            return windows.Count == 0 ? new(null, T("표시할 한도가 없습니다")) : new(windows, null);
+        }
+    }
+
+    static string? Save(List<Window> windows, string? account, DateTimeOffset at)
+    {
+        try
+        {
+            Directory.CreateDirectory(CacheDir);
+            var list = new JsonArray();
+            foreach (var w in windows)
+            {
+                var o = new JsonObject { ["id"] = w.Id, ["minutes"] = w.Minutes, ["used_percentage"] = w.Used, ["resets_at"] = w.Reset };
+                if (w.Name is { } name) o["name"] = name;
+                list.Add(o);
+            }
+            var node = new JsonObject { ["account"] = account, ["at"] = at.ToUnixTimeMilliseconds() / 1000.0, ["windows"] = list };
+            UsageHistory.Atomic(ResultPath, stream => stream.Write(Encoding.UTF8.GetBytes(node.ToJsonString())));
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return T("결과를 남기지 못했습니다: {0}", e.Message);
+        }
+    }
+
+    static JsonElement? ReadRoot()
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(ResultPath));
+            return doc.RootElement.ValueKind == JsonValueKind.Object ? doc.RootElement.Clone() : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { return null; }
+    }
+
+    /// 마지막으로 받은 값의 계정(gemini.json — 로그아웃했으면 null)
+    public static string? Account() => LoggedIn() && ReadRoot() is { } root ? J.Str(root, "account") : null;
+
+    /// gemini.json → 창에 보일 값. 로그인이 풀렸으면 옛 값 대신 이유를 보인다
+    public static ProviderSnapshot Read(DateTimeOffset now)
+    {
+        var snap = new ProviderSnapshot { Source = T("Antigravity /quota") };
+        if (BlockedReason() is { } blocked)
+        {
+            snap.Message = blocked;
+            return snap;
+        }
+        if (ReadRoot() is not { } root || J.Number(root, "at") is not { } atSeconds || J.Epoch(atSeconds) is not { } observed)
+        {
+            snap.Message = LastError ?? T("Gemini 한도를 읽는 중…");
+            return snap;
+        }
+        var account = J.Str(root, "account");
+        var windows = new List<LimitWindow>();
+        if (root.TryGetProperty("windows", out var list) && list.ValueKind == JsonValueKind.Array)
+            foreach (var w in list.EnumerateArray())
+            {
+                if (J.Str(w, "id") is not { } id || J.Number(w, "minutes") is not { } minutes || J.Number(w, "used_percentage") is not { } used) continue;
+                var name = J.Str(w, "name");
+                var window = new LimitWindow(id, (int)minutes, used, J.Epoch(J.Number(w, "resets_at")), name, Qualify: name != null);
+                windows.Add(window);
+                var rows = UsageEvent.From([window], observed, "gemini", account, HistorySource);
+                if (name != null) snap.ModelObservations.AddRange(rows.Select(e => new ModelRow(name, e)));
+                else snap.Observations.AddRange(rows);
+            }
+        // 기본 줄(5시간 → 주간) 다음에 모델별 줄
+        snap.Windows.AddRange(windows.OrderBy(w => w.Name != null ? 1 : 0).ThenBy(w => w.Minutes));
+        snap.ObservedAt = observed;
+        if (snap.Windows.Count == 0) snap.Message = T("표시할 한도가 없습니다");
+        return snap;
+    }
+}
+
 public static class Report
 {
     /// 창 없이 값만 확인할 때(AIUsageStatus --print)
@@ -1648,7 +1977,21 @@ public static class Report
             Fmt.Describe(T("ChatGPT · 기록"), fromLog ?? new ProviderSnapshot { Message = T("최근 기록 없음") }, now),
             Fmt.Describe(T("ChatGPT · 서버"), codex.FromServer ?? new ProviderSnapshot { Message = codex.ServerError ?? T("실패") }, now),
             Fmt.Describe(T("ChatGPT · 표시"), codex.Current, now),
-        }).Append(DescribeSessions(new SessionReader().Read(DateTimeOffset.Now), DateTimeOffset.Now)));
+        }).Concat(await DescribeGeminiAsync()).Append(DescribeSessions(new SessionReader().Read(DateTimeOffset.Now), DateTimeOffset.Now)));
+    }
+
+    static async Task<string[]> DescribeGeminiAsync()
+    {
+        var watch = Stopwatch.StartNew();
+        var error = await GeminiQuota.FetchAsync();
+        var seconds = watch.Elapsed.TotalSeconds;
+        var now = DateTimeOffset.Now;
+        return new[]
+        {
+            Fmt.Describe("Gemini", GeminiQuota.Read(now), now),
+            "  " + T("Antigravity /quota: {0}", error ?? T("됨 · {0}초 · {1}", seconds.ToString("0.0", CultureInfo.InvariantCulture),
+                                                                GeminiQuota.FindAgy() ?? "-")),
+        };
     }
 
     /// 「세션」 아래 한 줄씩(AIUsageStatus --print·--sessions)
@@ -1661,7 +2004,7 @@ public static class Report
 }
 
 // Weekly source history. All on-disk timestamps are UTC Unix milliseconds.
-internal sealed record UsageAccount(string? Claude, string? Org, string? Codex, long Since)
+internal sealed record UsageAccount(string? Claude, string? Org, string? Codex, long Since, string? Gemini = null)
 {
     internal static string? Hash(string provider, string? id) => string.IsNullOrEmpty(id) ? null
         : Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(provider + "\0" + id)));
@@ -1670,6 +2013,7 @@ internal sealed record UsageAccount(string? Claude, string? Org, string? Codex, 
         var keys = new Dictionary<string, string>();
         if (Hash("claude", Claude) is { } c) keys["claude"] = c;
         if (Hash("codex", Codex) is { } x) keys["codex"] = x;
+        if (Hash("gemini", Gemini) is { } g) keys["gemini"] = g;
         return keys;
     }
     internal static UsageAccount Read(long now)
@@ -1679,7 +2023,7 @@ internal sealed record UsageAccount(string? Claude, string? Org, string? Codex, 
         var root = UsageHistory.ReadObject(Path.Combine(UsageHistory.DirectoryPath, "accounts.json"));
         if (root is { } obj && J.Obj(obj, "claude") is { } saved)
             since = J.Str(saved, "id") == id ? (long)((J.Number(saved, "since") ?? 0) * 1000) : now;
-        return new(id, ClaudeCodeAccount.Organization(), CodexReader.CurrentAccount(), since);
+        return new(id, ClaudeCodeAccount.Organization(), CodexReader.CurrentAccount(), since, GeminiQuota.Account());
     }
 }
 
@@ -1687,10 +2031,11 @@ internal sealed record UsageEvent(string Provider, string Account, int Minutes, 
                                   [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] long? ResetMs, double Used,
                                   string Source, string Quality, string? Slot = null, int V = 1)
 {
-    internal bool Valid => V == 1 && Provider is "claude" or "codex" && Account?.Length == 64 && Minutes >= 0 && (Minutes > 0 || ResetMs.HasValue)
+    internal bool Valid => V == 1 && Provider is "claude" or "codex" or "gemini" && Account?.Length == 64 && Minutes >= 0 && (Minutes > 0 || ResetMs.HasValue)
         && AtMs is > 0 and <= 253402300799999 && ResetMs is not (<= 0 or > 253402300799999) && Used is >= 0 and <= 100 && Quality is "rough" or "observed";
-    internal static List<UsageEvent> LiveRows(ProviderSnapshot claude, CodexReader codex) =>
-        claude.Observations.Concat(codex.FromLog?.Observations ?? []).Concat(codex.FromServer?.Observations ?? []).ToList();
+    internal static List<UsageEvent> LiveRows(ProviderSnapshot claude, CodexReader codex, ProviderSnapshot gemini) =>
+        claude.Observations.Concat(codex.FromLog?.Observations ?? []).Concat(codex.FromServer?.Observations ?? [])
+            .Concat(gemini.Observations).ToList();
     internal UsageEvent Key => this with { Slot = null, Quality = "" };
     internal static IOrderedEnumerable<UsageEvent> Ordered(IEnumerable<UsageEvent> rows) =>
         rows.OrderBy(e => e.AtMs).ThenBy(e => e.Used).ThenBy(e => e.ResetMs ?? long.MaxValue)
@@ -1708,6 +2053,9 @@ internal sealed record UsageEvent(string Provider, string Account, int Minutes, 
         }
     }
 }
+
+/// 모델별 한도 한 줄의 관측(모델 묶음 이름과 함께) — 「모델별 한도도 알림」에만 쓴다
+internal sealed record ModelRow(string Model, UsageEvent Event);
 
 internal sealed class SourceScan
 {
@@ -1847,7 +2195,7 @@ internal static class Generations
                 previousDesktop = row.Used;
                 key = unknown;
             }
-            else if (row.Provider == "codex")
+            else if (row.Provider is "codex" or "gemini")
             {
                 var possible = anchors.Where(a => a-UsageHistory.Week <= row.AtMs && row.AtMs < a).ToList();
                 if (possible.Count == 1) key = possible[0];
@@ -1867,7 +2215,7 @@ internal sealed record TrendResult([property: JsonIgnore(Condition = JsonIgnoreC
     internal static Dictionary<string, TrendResult> Calculate(IEnumerable<UsageEvent> rows, UsageAccount user, long now)
     {
         var keys = user.Keys();
-        return new[] { "claude", "codex" }.ToDictionary(p => p, p => Build(rows.Where(e => e.Provider == p &&
+        return new[] { "claude", "codex", "gemini" }.ToDictionary(p => p, p => Build(rows.Where(e => e.Provider == p &&
             e.Account == keys.GetValueOrDefault(p) && e.Minutes == 10080 && e.AtMs >= now-35*UsageHistory.Day && e.AtMs <= now).ToList(), now));
     }
     static TrendResult Build(List<UsageEvent> rows, long now)
@@ -2076,7 +2424,7 @@ internal sealed class LimitAlerts
     }
     internal void Cancel(string? provider = null)
     {
-        if (provider is null) cancellations.UnionWith(["claude","codex"]);
+        if (provider is null) cancellations.UnionWith(["claude","codex","gemini"]);
         else cancellations.Add(provider);
         ApplyCancellations();
     }
@@ -2105,12 +2453,15 @@ internal sealed class LimitAlerts
         internal static Scope? Parse(string suffix)
         {
             if (int.TryParse(suffix, NumberStyles.None, CultureInfo.InvariantCulture, out int minutes)) return new Scope(minutes, null);
-            const string prefix = "10080/model/";
-            if (!suffix.StartsWith(prefix, StringComparison.Ordinal) || suffix.Length == prefix.Length) return null;
+            // 「<분>/model/<이름>」 — Claude 모델별 주간은 10080, Gemini 의 Claude·GPT 묶음은 300·10080
+            var slash = suffix.IndexOf('/');
+            if (slash <= 0 || !int.TryParse(suffix.AsSpan(0, slash), NumberStyles.None, CultureInfo.InvariantCulture, out minutes)) return null;
+            const string prefix = "/model/";
+            if (string.CompareOrdinal(suffix, slash, prefix, 0, prefix.Length) != 0 || suffix.Length == slash + prefix.Length) return null;
             try
             {
-                var bytes = System.Buffers.Text.Base64Url.DecodeFromChars(suffix.AsSpan(prefix.Length));
-                var scope = new Scope(10080, Encoding.UTF8.GetString(bytes));
+                var bytes = System.Buffers.Text.Base64Url.DecodeFromChars(suffix.AsSpan(slash + prefix.Length));
+                var scope = new Scope(minutes, Encoding.UTF8.GetString(bytes));
                 return scope.Suffix == suffix ? scope : null;
             }
             catch (FormatException) { return null; }
@@ -2120,11 +2471,10 @@ internal sealed class LimitAlerts
     bool ApplyCancellations()
     {
         if (!cancelModels && cancellations.Count == 0) return true;
-        static bool IsModelKey(string key)
+        static bool IsModelKey(string key)  // 「회사/계정/창」의 창 부분이 모델별 한도인지
         {
-            if (!key.StartsWith("claude/", StringComparison.Ordinal)) return false;
-            int separator = key.IndexOf('/', "claude/".Length);
-            return separator >= 0 && Scope.Parse(key[(separator + 1)..]) is { Model: not null };
+            var parts = key.Split('/', 3);
+            return parts.Length == 3 && Scope.Parse(parts[2]) is { Model: not null };
         }
         var next = State.Windows.ToDictionary(p => p.Key,p => p.Value.Pending &&
             (cancellations.Any(provider => p.Key.StartsWith(provider+"/",StringComparison.Ordinal)) ||
@@ -2135,20 +2485,20 @@ internal sealed class LimitAlerts
         cancelModels = false;
         return true;
     }
-    /// shown: 창에 보이는 칸(claude·codex)만 알린다 — 숨긴 칸은 맥판처럼 알리지 않는다
-    internal AlertCandidate? NextLive(ProviderSnapshot claude, CodexReader codex, long now, bool enabled, bool models,
+    /// shown: 창에 보이는 칸(claude·codex·gemini)만 알린다 — 숨긴 칸은 맥판처럼 알리지 않는다
+    internal AlertCandidate? NextLive(ProviderSnapshot claude, CodexReader codex, ProviderSnapshot gemini, long now, bool enabled, bool models,
                                       Func<string, bool>? shown = null)
     {
         ApplyPreferences(enabled, models);
         if (!enabled) return null;
         var keys = UsageAccount.Read(now).Keys();
         if (shown != null) keys = keys.Where(p => shown(p.Key)).ToDictionary(p => p.Key, p => p.Value);
-        return Next(UsageEvent.LiveRows(claude, codex), keys, now,
-            modelRows: models ? claude.ModelObservations : null);
+        return Next(UsageEvent.LiveRows(claude, codex, gemini), keys, now,
+            modelRows: models ? [.. claude.ModelObservations, .. gemini.ModelObservations] : null);
     }
 
     internal AlertCandidate? Next(List<UsageEvent> rows, Dictionary<string,string> keys, long now, bool skipped = false,
-        IReadOnlyDictionary<string, UsageEvent>? modelRows = null)
+        IReadOnlyList<ModelRow>? modelRows = null)
     {
         if (!healthy || !ApplyCancellations()) return null;
         var next = State with { Windows = new(State.Windows) };
@@ -2157,19 +2507,20 @@ internal sealed class LimitAlerts
             var prefix = provider+"/"+account+"/";
             var live = rows.Where(e => e.Valid && e.Provider == provider && e.Account == account && e.AtMs <= now).ToList();
             var groups = live.GroupBy(e => new Scope(e.Minutes, null)).ToDictionary(g => g.Key, g => g.ToList());
-            if (provider == "claude" && modelRows != null)
+            if (modelRows != null)
                 foreach (var (name, e) in modelRows)
-                    if (e.Valid && e.Account == account && e.AtMs <= now) groups[new Scope(e.Minutes, name)] = [e];
+                    if (e.Provider == provider && e.Valid && e.Account == account && e.AtMs <= now) groups[new Scope(e.Minutes, name)] = [e];
             foreach (var key in State.Windows.Keys)
                 if (key.StartsWith(prefix, StringComparison.Ordinal) && Scope.Parse(key[prefix.Length..]) is { } saved &&
-                    (saved.Model == null || (provider == "claude" && modelRows != null))) groups.TryAdd(saved, []);
+                    (saved.Model == null || modelRows != null)) groups.TryAdd(saved, []);
             foreach (var scope in groups.Keys.OrderBy(s => s.Minutes).ThenBy(s => s.Model, StringComparer.Ordinal))
             {
                 var m = scope.Minutes;
                 var k = prefix + scope.Suffix;
                 var duration = m * 60_000L;
-                var title = provider == "claude" ? "Claude" : "ChatGPT";
-                var label = scope.Model ?? Fmt.WindowLabel(m);
+                var title = provider switch { "claude" => "Claude", "gemini" => "Gemini", _ => "ChatGPT" };
+                // Gemini 의 Claude·GPT 묶음은 창이 둘이라 「Claude·GPT 5시간」처럼 창 길이를 붙인다
+                var label = scope.Model is { } model ? provider == "gemini" ? $"{model} {Fmt.WindowLabel(m)}" : model : Fmt.WindowLabel(m);
                 var window = groups[scope];
                 var resets = window.Where(e => e.ResetMs.HasValue).Select(e => e.ResetMs!.Value).ToList();
                 var eligible = window.Where(e =>
@@ -2326,9 +2677,10 @@ internal static class UsageCommands
         var claude = new ClaudeReader().Read(at);
         var codex = new CodexReader();
         codex.ReadLog(at);
+        var gemini = GeminiQuota.Read(at);
         var history = new UsageHistory();
         var retained = history.Rows.Count(e => e.AtMs >= now-35*UsageHistory.Day);
-        if (!history.RecordLive(UsageEvent.LiveRows(claude,codex),UsageAccount.Read(now),now))
+        if (!history.RecordLive(UsageEvent.LiveRows(claude,codex,gemini),UsageAccount.Read(now),now))
             throw new IOException("history.jsonl");
         return (history.Rows.Count-retained).ToString(CultureInfo.InvariantCulture);
     }
@@ -2350,9 +2702,10 @@ internal static class UsageCommands
             var claude = new ClaudeReader().Read(at);
             var codex = new CodexReader();
             codex.ReadLog(at);
+            var gemini = GeminiQuota.Read(at);
             var alerts = new LimitAlerts();
             var notices = new JsonArray();
-            while (alerts.NextLive(claude, codex, at.ToUnixTimeMilliseconds(), enabled, models) is { } candidate)
+            while (alerts.NextLive(claude, codex, gemini, at.ToUnixTimeMilliseconds(), enabled, models) is { } candidate)
             {
                 if (!alerts.Save(candidate.State)) throw new IOException("alerts.json");
                 var n = candidate.Notice;

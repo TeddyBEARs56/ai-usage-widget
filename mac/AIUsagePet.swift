@@ -1,4 +1,4 @@
-// AI 사용량 창 — Claude·ChatGPT(Codex) 사용 한도를 화면 위에 계속 띄워 두는 작은 창
+// AI 사용량 창 — Claude·ChatGPT(Codex)·Gemini(Antigravity) 사용 한도를 화면 위에 계속 띄워 두는 작은 창
 //
 // 값의 출처
 //   Claude  : Claude Code 상태 표시줄이 세션마다 남기는 ~/.cache/ai-usage/claude/<세션>.json
@@ -6,6 +6,8 @@
 //             + Claude 데스크톱 앱이 남기는 plan-usage-history.json(초기화 시각 없음). 둘 중 나중 값을 쓴다
 //             (Claude Code 로그인 토큰은 읽지 않는다)
 //   ChatGPT : `codex app-server` 의 account/rateLimits/read(5분마다) + ~/.codex/sessions 기록에 찍히는 최신 한도
+//   Gemini  : Antigravity CLI `agy -p /quota --output-format json`(5분마다, 모델을 부르지 않는 명령) → ~/.cache/ai-usage/gemini.json
+//             (agy 가 없거나 로그인 전이면 묻지 않는다. 로그인 확인은 키체인 항목 gemini/antigravity 가 있는지만 본다)
 //   세션    : Claude Code 가 실행 중인 세션마다 남기는 ~/.claude/sessions/<pid>.json(+ 대화 기록 끝),
 //             Codex 의 ~/.codex/sessions rollout 기록 마지막 표시(+ 그 파일을 연 codex 프로세스가 있는지), 3초마다
 //
@@ -17,6 +19,7 @@
 
 import AppKit
 import CryptoKit
+import Security
 import ServiceManagement
 import SwiftUI
 import UserNotifications
@@ -102,9 +105,14 @@ struct LimitWindow: Identifiable {
     let resetsAt: Date?
     /// 있으면 모델별 한도(예: Claude 의 「Fable」 주간) — 그 이름을 칸 이름으로 쓴다(Windows 판과 같다)
     var name: String? = nil
+    /// 모델별 한도에 창 길이도 붙여 보일지(Gemini 의 「Claude·GPT 5시간」「Claude·GPT 주간」처럼 같은 모델 묶음에 창이 둘일 때)
+    var qualify = false
 
-    /// 「5시간」「주간」 — 고른 언어로. 모델별 한도는 모델 이름
-    var label: String { name ?? windowLabel(minutes: minutes) }
+    /// 「5시간」「주간」 — 고른 언어로. 모델별 한도는 모델 이름(qualify 면 「이름 창」)
+    var label: String {
+        guard let name else { return windowLabel(minutes: minutes) }
+        return qualify ? "\(name) \(windowLabel(minutes: minutes))" : name
+    }
 
     /// 상태 표시줄과 같은 계산(100 - 사용률 내림). 초기화 시각이 지났으면 100.
     func leftPercent(now: Date) -> Int {
@@ -115,8 +123,8 @@ struct LimitWindow: Identifiable {
 
 struct ProviderSnapshot {
     fileprivate var observations: [UsageEvent] = []
-    /// 모델별 주간 한도의 가장 새 관측(「모델별 한도도 알림」에만 쓴다 — 사용 추이·기록에는 넣지 않는다)
-    fileprivate var modelObservations: [String: UsageEvent] = [:]
+    /// 모델별 한도의 가장 새 관측(「모델별 한도도 알림」에만 쓴다 — 사용 추이·기록에는 넣지 않는다)
+    fileprivate var modelObservations: [ModelRow] = []
     var windows: [LimitWindow] = []
     /// 모델별 줄을 뺄지 고려한 보일 줄
     func visibleWindows(showModels: Bool) -> [LimitWindow] { windows.filter { showModels || $0.name == nil } }
@@ -269,7 +277,7 @@ final class ClaudeReader {
                 let window = LimitWindow(id: Self.modelPrefix + name, minutes: 10_080, usedPercent: used, resetsAt: reset, name: name)
                 if let event = UsageEvent.windows([window], at: latest.mtime, provider: "claude", id: me,
                                                   source: ClaudeUsageCommand.historySource).first {
-                    snap.modelObservations[name] = event
+                    snap.modelObservations.append(ModelRow(model: name, event: event))
                 }
                 if now.timeIntervalSince(latest.mtime) <= 3_600 { snap.windows.append(window); shown = true }
             }
@@ -1159,6 +1167,256 @@ final class CodexReader {
     }
 }
 
+// MARK: - Gemini(Antigravity)
+
+/// Antigravity CLI(`agy`)의 `/quota` 로 Gemini 한도를 묻는다(Windows 판 GeminiQuota 와 같은 규칙).
+/// /quota 는 모델을 부르지 않는 agy 안의 명령이라 한도를 쓰지 않고 대화 기록도 남기지 않는다. 인증은 agy 가 알아서 한다(토큰을 읽지 않는다).
+/// 혹시 모델을 불렀으면(num_turns·토큰 > 0) 다시는 부르지 않게 끄고(~/.cache/ai-usage/gemini-quota-disabled) 이유를 보인다.
+/// 로그인 전에는 띄우지 않는다(로그인 창이 뜨지 않게): agy 가 로그인 정보를 두는 키체인 항목(서비스 gemini · 계정 antigravity)이
+/// 있는지만 본다 — 비밀값은 읽지 않는다.
+/// agy 는 실행마다 ~/.gemini/antigravity-cli/log 에 기록 파일을 하나씩 만든다 → --log-file 로 우리 폴더의 한 파일에 쓰게 하고,
+/// 그 기록의 「applyAuthResult: email=…」로 어느 계정 값인지 안다. 이메일은 남기지 않고 SHA-256 만 gemini.json 에 남긴 뒤 기록 파일은 지운다.
+/// 받은 값은 ~/.cache/ai-usage/gemini.json 에 남겨 앱을 다시 켜거나 --print·시험 명령이 같은 값을 읽는다.
+/// 시험: AIUSAGE_AGY=<가짜 agy> 로 실행 파일을, AIUSAGE_GEMINI_LOGIN=0|1 로 로그인 여부를 정한다.
+enum GeminiQuota {
+    static var cacheDir: String { homeDir + "/.cache/ai-usage" }
+    static var resultPath: String { cacheDir + "/gemini.json" }
+    static var logPath: String { cacheDir + "/gemini-agy.log" }
+    static var disabledPath: String { cacheDir + "/gemini-quota-disabled" }
+    static var workDir: String { cacheDir + "/gemini-quota" }
+    static let historySource = "gemini-quota"
+    /// Antigravity 안의 다른 회사 모델(Claude·GPT) 한도 — 모델별 한도 줄로 보인다
+    static let otherModels = "Claude·GPT"
+    private static let timeout: TimeInterval = 45
+
+    private static let lock = NSLock()
+    private static var running = false
+    private static var processStopReason: String?
+    private(set) static var lastCheckedAt: Date?
+    private(set) static var lastError: String?
+
+    /// agy 를 까는 곳(공식 설치 스크립트는 ~/.local/bin). cmux 의 agy 감싸개(셸 스크립트)는 건너뛴다
+    static func findAgy() -> String? {
+        let env = ProcessInfo.processInfo.environment
+        if let forced = env["AIUSAGE_AGY"] { return FileManager.default.isExecutableFile(atPath: forced) ? forced : nil }
+        var candidates = [homeDir + "/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"]
+        for dir in (env["PATH"] ?? "").split(separator: ":") { candidates.append(String(dir) + "/agy") }
+        return candidates.first { $0.range(of: ".app/") == nil && FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// agy 로 로그인했는지(키체인 항목이 있는지만 — 비밀값은 읽지 않는다)
+    static func loggedIn() -> Bool {
+        if let forced = ProcessInfo.processInfo.environment["AIUSAGE_GEMINI_LOGIN"] { return forced == "1" }
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "gemini",
+                                    kSecAttrAccount as String: "antigravity", kSecMatchLimit as String: kSecMatchLimitOne,
+                                    kSecReturnAttributes as String: true]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        return status == errSecSuccess || status == errSecInteractionNotAllowed
+    }
+
+    /// 물어도 되는지. 안 되면 그 이유(창에 보일 글)
+    static func blockedReason() -> String? {
+        if let reason = lock.withLock({ processStopReason }) { return reason }
+        if FileManager.default.fileExists(atPath: disabledPath) {
+            return T("꺼짐 — /quota 가 모델을 불러 멈췄습니다({0} 를 지우면 다시 켜짐)", disabledPath)
+        }
+        if findAgy() == nil { return T("Antigravity CLI(agy)를 찾지 못했습니다") }
+        if !loggedIn() { return T("Antigravity 로그인이 필요합니다 — 터미널에서 agy 를 한 번 실행해 로그인하세요") }
+        return nil
+    }
+
+    /// 묻고 결과를 남긴다(호출한 스레드에서 끝날 때까지). 성공하면 nil, 아니면 이유. 이미 묻는 중이면 nil.
+    @discardableResult
+    static func fetch() -> String? {
+        if let blocked = blockedReason() { lock.withLock { lastError = blocked }; return blocked }
+        let busy = lock.withLock { () -> Bool in
+            if running { return true }
+            running = true
+            return false
+        }
+        if busy { return nil }
+        defer { lock.withLock { running = false } }
+        let result = run()
+        var error = result.error
+        if result.modelCalled {
+            do {
+                try FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
+                let stamp = formatterPOSIX("yyyy-MM-dd HH:mm:ss").string(from: Date())
+                try Data("\(stamp) /quota 가 모델을 불렀다(num_turns·토큰 > 0). 이 파일을 지우면 다시 묻는다.\n".utf8)
+                    .write(to: URL(fileURLWithPath: disabledPath))
+            } catch let e {
+                let message = T("/quota 가 모델을 불러 이 실행에서 중지했습니다. 중지 파일을 저장하지 못했습니다: {0}", e.localizedDescription)
+                error = message
+                lock.withLock { processStopReason = message }
+            }
+        } else if error == nil, let windows = result.windows {
+            error = save(windows, account: result.account, at: Date())
+        }
+        lock.withLock { lastCheckedAt = Date(); lastError = error }
+        return error
+    }
+
+    struct Window { let id: String; let minutes: Int; let used: Double; let reset: Double; let name: String? }
+
+    struct RunResult {
+        var windows: [Window]?
+        var account: String?
+        var error: String?
+        var modelCalled = false
+    }
+
+    private static func run() -> RunResult {
+        guard let exe = findAgy() else { return RunResult(error: T("Antigravity CLI(agy)를 찾지 못했습니다")) }
+        do { try FileManager.default.createDirectory(atPath: workDir, withIntermediateDirectories: true) }
+        catch { return RunResult(error: T("agy 를 실행하지 못했습니다")) }
+        try? FileManager.default.removeItem(atPath: logPath)
+        defer { try? FileManager.default.removeItem(atPath: logPath) }  // 이메일이 적힌 기록을 남기지 않는다
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: exe)
+        process.arguments = ["-p", "/quota", "--output-format", "json", "--print-timeout", "30s", "--log-file", logPath]
+        process.currentDirectoryURL = URL(fileURLWithPath: workDir)
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = ([(exe as NSString).deletingLastPathComponent] + (env["PATH"] ?? "").split(separator: ":").map(String.init)
+                       + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]).joined(separator: ":")
+        process.environment = env
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice  // 입력을 기다리지 않게
+        do { try process.run() } catch { return RunResult(error: T("agy 를 실행하지 못했습니다")) }
+        var output = Data()
+        let reading = DispatchGroup()
+        reading.enter()
+        DispatchQueue.global(qos: .utility).async {
+            output = out.fileHandleForReading.readDataToEndOfFile()
+            reading.leave()
+        }
+        if reading.wait(timeout: .now() + timeout) == .timedOut {
+            process.terminate()
+            kill(process.processIdentifier, SIGKILL)
+            _ = reading.wait(timeout: .now() + 2)
+            return RunResult(error: T("agy 가 응답하지 않습니다"))
+        }
+        process.waitUntilExit()
+        var result = parse(output)
+        if result.error == nil { result.account = accountInLog() }
+        return result
+    }
+
+    /// agy 가 남긴 기록에서 로그인한 계정(이메일의 SHA-256 — 이메일 자체는 남기지 않는다)
+    private static func accountInLog() -> String? {
+        guard let text = try? String(contentsOfFile: logPath, encoding: .utf8),
+              let range = text.range(of: #"applyAuthResult: email=[^,\s]+"#, options: .regularExpression) else { return nil }
+        let email = text[range].dropFirst("applyAuthResult: email=".count).lowercased()
+        return SHA256.hash(data: Data(email.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// `agy -p /quota --output-format json` 의 출력을 읽는다(시험할 수 있게 따로 둔다)
+    static func parse(_ output: Data) -> RunResult {
+        var root: [String: Any]?
+        for raw in output.split(separator: 0x0A).reversed() {
+            guard raw.first == UInt8(ascii: "{"), let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else { continue }
+            root = obj
+            break
+        }
+        guard let root else { return RunResult(error: T("agy 의 답을 읽지 못했습니다")) }
+        let usage = root["usage"] as? [String: Any]
+        if (number(root["num_turns"]) ?? 0) > 0 || (number(usage?["total_tokens"]) ?? 0) > 0 {
+            return RunResult(error: T("/quota 가 모델을 불렀습니다 — 한도를 쓰지 않도록 멈춥니다"), modelCalled: true)
+        }
+        let groups = ((root["command"] as? [String: Any])?["data"] as? [String: Any])?["groups"] as? [[String: Any]]
+        guard root["status"] as? String == "SUCCESS", let groups else {
+            let text = "\(root["error"] ?? "") \(root["response"] ?? "")".lowercased()
+            if ["auth", "login", "sign in", "credential"].contains(where: text.contains) {
+                return RunResult(error: T("Antigravity 로그인이 필요합니다 — 터미널에서 agy 를 한 번 실행해 로그인하세요"))
+            }
+            return RunResult(error: T("Antigravity 한도를 읽지 못했습니다(agy 업데이트로 바뀌었을 수 있음)"))
+        }
+        var windows: [Window] = []
+        for group in groups {
+            let buckets = group["buckets"] as? [[String: Any]] ?? []
+            // Gemini 모델 묶음이 칸의 기본 줄, 나머지(Claude·GPT 등)는 모델별 한도 줄
+            let main = buckets.contains { ($0["id"] as? String ?? "").hasPrefix("gemini") }
+            let groupName = group["name"] as? String ?? ""
+            let name: String? = main ? nil : (groupName.contains("Claude") && groupName.contains("GPT")) ? otherModels
+                : groupName.replacingOccurrences(of: " models", with: "", options: .caseInsensitive)
+            for bucket in buckets {
+                guard let id = bucket["id"] as? String, let remaining = number(bucket["remaining_fraction"]), remaining.isFinite else { continue }
+                let window = (bucket["window"] as? String ?? "").lowercased()
+                let minutes = window == "5h" || id.hasSuffix("-5h") ? 300 : window == "weekly" || id.hasSuffix("-weekly") ? 10_080 : 0
+                guard minutes > 0 else { continue }
+                // 아직 안 쓴 창은 초기화 시각이 1970-01-01 로 온다 → 모름
+                let reset = (bucket["reset_time"] as? String).flatMap(parseDate).map(\.timeIntervalSince1970) ?? 0
+                let used = max(0, min(100, (1 - remaining) * 100))
+                windows.append(Window(id: id, minutes: minutes, used: (used * 10_000).rounded() / 10_000,
+                                      reset: reset > 946_684_800 ? reset : 0, name: name?.isEmpty == true ? groupName : name))
+            }
+        }
+        if windows.isEmpty { return RunResult(error: T("표시할 한도가 없습니다")) }
+        return RunResult(windows: windows)
+    }
+
+    /// 바꿔치기로 써서 읽는 쪽이 반쯤 쓴 파일을 보지 않게
+    private static func save(_ windows: [Window], account: String?, at: Date) -> String? {
+        let temp = cacheDir + "/.gemini.\(getpid()).\(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()).tmp"
+        defer { try? FileManager.default.removeItem(atPath: temp) }
+        do {
+            try FileManager.default.createDirectory(atPath: cacheDir, withIntermediateDirectories: true)
+            let node: [String: Any] = [
+                "account": account ?? NSNull(), "at": at.timeIntervalSince1970,
+                "windows": windows.map { w -> [String: Any] in
+                    var o: [String: Any] = ["id": w.id, "minutes": w.minutes, "used_percentage": w.used, "resets_at": w.reset]
+                    if let name = w.name { o["name"] = name }
+                    return o
+                },
+            ]
+            try JSONSerialization.data(withJSONObject: node, options: [.sortedKeys]).write(to: URL(fileURLWithPath: temp))
+            guard rename(temp, resultPath) == 0 else { throw POSIXError(.EIO) }
+            return nil
+        } catch {
+            return T("결과를 남기지 못했습니다: {0}", error.localizedDescription)
+        }
+    }
+
+    /// 마지막으로 받은 값의 계정(gemini.json — 로그아웃했으면 nil)
+    static func account() -> String? {
+        guard loggedIn(), let root = readJSONObject(resultPath) else { return nil }
+        return root["account"] as? String
+    }
+
+    /// gemini.json → 창에 보일 값. 로그인이 풀렸으면 옛 값 대신 이유를 보인다
+    static func read(now: Date) -> ProviderSnapshot {
+        var snap = ProviderSnapshot()
+        snap.source = T("Antigravity /quota")
+        if let blocked = blockedReason() {
+            snap.message = blocked
+            return snap
+        }
+        guard let root = readJSONObject(resultPath), let at = number(root["at"]) else {
+            snap.message = lock.withLock { lastError } ?? T("Gemini 한도를 읽는 중…")
+            return snap
+        }
+        let observed = Date(timeIntervalSince1970: at)
+        let account = root["account"] as? String
+        for w in root["windows"] as? [[String: Any]] ?? [] {
+            guard let id = w["id"] as? String, let minutes = number(w["minutes"]), let used = number(w["used_percentage"]) else { continue }
+            let reset = number(w["resets_at"]).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }
+            let name = w["name"] as? String
+            let window = LimitWindow(id: id, minutes: Int(minutes), usedPercent: used, resetsAt: reset, name: name, qualify: name != nil)
+            snap.windows.append(window)
+            let rows = UsageEvent.windows([window], at: observed, provider: "gemini", id: account, source: historySource)
+            if let name { snap.modelObservations += rows.map { ModelRow(model: name, event: $0) } }
+            else { snap.observations += rows }
+        }
+        // 기본 줄(5시간 → 주간) 다음에 모델별 줄
+        snap.windows.sort { ($0.name != nil ? 1 : 0, $0.minutes) < ($1.name != nil ? 1 : 0, $1.minutes) }
+        snap.observedAt = observed
+        if snap.windows.isEmpty { snap.message = T("표시할 한도가 없습니다") }
+        return snap
+    }
+}
+
 // MARK: - 세션 (지금 켜 둔 Claude Code·Codex 작업이 작업 중인지, 내 입력을 기다리는지, 끝났는지) — Windows 판 Sessions.cs 와 같은 규칙
 
 /// 창에 놓는 순서도 이 순서: 입력 필요 → 작업 중 → 작업 완료 → 알 수 없음
@@ -1749,6 +2007,8 @@ func describe(_ title: String, _ snap: ProviderSnapshot, now: Date) -> String {
 enum Shown {
     static let claudeKey = "showClaude"
     static let codexKey = "showCodex"
+    /// Gemini 칸 — 고른 적이 없으면 agy 가 깔려 있고 로그인돼 있을 때만 보인다(자동). 메뉴에서 고르면 그 뒤로는 고른 대로
+    static let geminiKey = "showGemini"
     static let sessionsKey = "showSessions"
     static let modelsKey = "showModelLimits"  // 모델별 한도(Fable 등) 줄 — 처음엔 켜짐
     static let modelAlertsKey = "modelLimitAlerts"  // 모델별 한도도 알림 — 처음엔 꺼짐
@@ -1756,7 +2016,13 @@ enum Shown {
     static let foldSessionsKey = "foldSessions"
     static let foldClaudeKey = "foldClaude"
     static let foldCodexKey = "foldCodex"
+    static let foldGeminiKey = "foldGemini"
     static func get(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+    static var geminiChosen: Bool { UserDefaults.standard.object(forKey: geminiKey) is Bool }
+    static func showGemini() -> Bool {
+        if let saved = UserDefaults.standard.object(forKey: geminiKey) as? Bool { return saved }
+        return GeminiQuota.findAgy() != nil && GeminiQuota.loggedIn()
+    }
     static func folded(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
 }
 
@@ -1776,22 +2042,28 @@ enum Display {
 
 /// 창 안 칸. 순서는 「칸 순서」 메뉴에서 고르고 기억한다(처음엔 세션 → Claude → ChatGPT)
 enum Pane: String {
-    case sessions, claude, codex
+    case sessions, claude, codex, gemini
 
     static let orderKey = "paneOrder"
-    static let standard: [Pane] = [.sessions, .claude, .codex]
-    /// 메뉴에 나오는 순서 전부(3칸이면 6가지). 맨 앞이 기본.
-    static let orders: [[Pane]] = [
-        [.sessions, .claude, .codex], [.sessions, .codex, .claude],
-        [.claude, .codex, .sessions], [.codex, .claude, .sessions],
-        [.claude, .sessions, .codex], [.codex, .sessions, .claude],
-    ]
+    /// 처음 순서. 예전 판이 기억한 순서에 없는 칸(Gemini)은 맨 뒤에 붙는다
+    static let standard: [Pane] = [.sessions, .claude, .codex, .gemini]
+    /// 한도를 보이는 회사 칸(세션 말고)
+    static let providers: [Pane] = [.claude, .codex, .gemini]
 
     var title: String {
         switch self {
         case .sessions: return T("세션")
         case .claude: return "Claude"
         case .codex: return "ChatGPT"
+        case .gemini: return "Gemini"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .sessions, .claude: return claudeTint
+        case .codex: return codexTint
+        case .gemini: return geminiTint
         }
     }
 
@@ -1896,24 +2168,46 @@ final class UsageModel: ObservableObject {
     @Published var order = Pane.loadOrder()
     @Published var claude = ProviderSnapshot()
     @Published var codex = ProviderSnapshot()
+    @Published var gemini = ProviderSnapshot()
     @Published var sessions: [AgentSession] = []
     @Published var now = Date()
     @Published var showClaude = Shown.get(Shown.claudeKey)
     @Published var showCodex = Shown.get(Shown.codexKey)
+    @Published var showGemini = Shown.showGemini()
     @Published var showSessions = Shown.get(Shown.sessionsKey)
     @Published var showModels = Shown.get(Shown.modelsKey)
     @Published var foldSessions = Shown.folded(Shown.foldSessionsKey)
     @Published var foldClaude = Shown.folded(Shown.foldClaudeKey)
     @Published var foldCodex = Shown.folded(Shown.foldCodexKey)
+    @Published var foldGemini = Shown.folded(Shown.foldGeminiKey)
     /// 마우스가 올라간 세션 줄(밝은 바탕)
     @Published var hovered: String?
     /// 누를 수 있는 곳(떠 있는 창·세션 패널 안 좌표, 위에서부터). 그릴 때마다 바뀌므로 다시 그리게 하지 않는다
     var hits: [HitTarget: CGRect] = [:]
     var panelHits: [HitTarget: CGRect] = [:]
+
+    /// 회사 칸을 켰는지
+    func shows(_ pane: Pane) -> Bool {
+        switch pane {
+        case .sessions: return showSessions
+        case .claude: return showClaude
+        case .codex: return showCodex
+        case .gemini: return showGemini
+        }
+    }
+
+    func snapshot(_ pane: Pane) -> ProviderSnapshot {
+        switch pane {
+        case .codex: return codex
+        case .gemini: return gemini
+        default: return claude
+        }
+    }
 }
 
 let claudeTint = Color(red: 0.851, green: 0.467, blue: 0.341)
 let codexTint = Color(red: 0.063, green: 0.639, blue: 0.498)
+let geminiTint = Color(red: 0.482, green: 0.435, blue: 0.902)  // #7B6FE6 — 세션 「작업 중」 파랑과 헷갈리지 않는 보라빛 파랑
 
 /// 누를 수 있는 곳: 칸 머리줄(접고 펴기), 세션 줄(그 대화 열기). 창 안 좌표(위에서부터)는 HitTargetKey 로 모은다
 enum HitTarget: Hashable {
@@ -1971,6 +2265,7 @@ struct PetView: View {
         case .sessions: return model.showSessions && !model.sessions.isEmpty
         case .claude: return model.showClaude
         case .codex: return model.showCodex
+        case .gemini: return model.showGemini
         }
     }
 
@@ -1978,7 +2273,7 @@ struct PetView: View {
         let look = model.appearance
         // 접은 Claude·ChatGPT 의 막대가 같은 자리에서 시작하게 이름 칸은 긴 쪽 너비로
         let nameFont = NSFont.systemFont(ofSize: look.typeSize(12), weight: .semibold)
-        let nameColumn = ["Claude", "ChatGPT"].map { ($0 as NSString).size(withAttributes: [.font: nameFont]).width.rounded(.up) }.max() ?? 0
+        let nameColumn = ["Claude", "ChatGPT", "Gemini"].map { ($0 as NSString).size(withAttributes: [.font: nameFont]).width.rounded(.up) }.max() ?? 0
         switch pane {
         case .sessions:
             SessionSection(sessions: model.sessions, now: model.now, folded: model.foldSessions, hovered: model.hovered)
@@ -1989,6 +2284,9 @@ struct PetView: View {
             ProviderSection(pane: .codex, name: "ChatGPT", detail: ["Codex", model.codex.plan].compactMap { $0 }.joined(separator: " · "),
                             color: codexTint, snap: model.codex, now: model.now, showModels: model.showModels,
                             folded: model.foldCodex, nameColumn: nameColumn)
+        case .gemini:
+            ProviderSection(pane: .gemini, name: "Gemini", detail: "Antigravity", color: geminiTint, snap: model.gemini, now: model.now,
+                            showModels: model.showModels, folded: model.foldGemini, nameColumn: nameColumn)
         }
     }
 }
@@ -2092,7 +2390,8 @@ struct WindowRow: View {
     var body: some View {
         let left = window.leftPercent(now: now)
         let tint = statusColor(left)
-        let reset = resetText(window.resetsAt, now: now)
+        // 아직 안 쓴 창(초기화 시각 없음·사용 0%, 예: Gemini 의 Claude·GPT)은 「–」
+        let reset = window.resetsAt == nil && window.usedPercent == 0 ? "–" : resetText(window.resetsAt, now: now)
         HStack(spacing: look.length(8)) {
             look.shaded(Text(window.label)).font(.system(size: look.typeSize(11))).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.tail).frame(width: look.typeSize(look.labelWidth), alignment: .leading)
@@ -2100,7 +2399,7 @@ struct WindowRow: View {
             look.shaded(Text(T("{0}% 남음", left))).font(.system(size: look.typeSize(11), weight: .semibold).monospacedDigit())
                 .foregroundStyle(tint).frame(width: look.typeSize(62), alignment: .trailing)
             Group {
-                if reset.isEmpty || reset == T("초기화됨") {
+                if reset.isEmpty || reset == "–" || reset == T("초기화됨") {
                     look.shaded(Text(reset))
                 } else {
                     look.shaded(Text("\(Image(systemName: "arrow.counterclockwise")) \(reset)"))
@@ -2677,13 +2976,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private let activity = ClaudeActivityWatcher()
     private var usageAskedAt: Date?
     private var askingUsage = false
-    private var liveRows: [UsageEvent] { UsageEvent.liveRows(claude: model.claude, codex: codex) }
+    private var liveRows: [UsageEvent] { UsageEvent.liveRows(claude: model.claude, codex: codex, gemini: model.gemini) }
+    private var askingGemini = false
     private var trendOpen: Bool { trendWindow?.isVisible == true || trendWindow?.isMiniaturized == true }
 
     @objc private func openTrend() {
         if trendWindow == nil {
             // 크기는 고정(Windows 판과 같다) — 창 안 그림이 늘 같은 모양이도록
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 630, height: 490),
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 630, height: trendHeight(shownProviders)),
                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
             w.appearance = NSAppearance(named: .darkAqua)
             w.isReleasedWhenClosed = false
@@ -2692,11 +2992,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             trendWindow = w
         }
         if !trendOpen { trends.month = false }
+        fitTrendWindow()
         trendWindow?.title = T("사용 추이")
         trendWindow?.deminiaturize(nil); trendWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         syncUsage()
         scanHistory()
+    }
+
+    /// 켜 둔 회사 수(사용 추이 창 높이)
+    private var shownProviders: Int { Pane.providers.filter { model.shows($0) }.count }
+
+    /// 사용 추이 창 높이를 켜 둔 회사 수에 맞춘다(위 모서리는 그대로)
+    private func fitTrendWindow() {
+        guard let w = trendWindow else { return }
+        let height = trendHeight(shownProviders)
+        guard abs(w.contentLayoutRect.height - height) > 1 else { return }
+        var frame = w.frame
+        let newFrame = w.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 630, height: height))
+        frame.origin.y += frame.height - newFrame.height
+        frame.size = newFrame.size
+        w.setFrame(frame, display: true)
     }
 
     private func scanHistory() {
@@ -2738,6 +3054,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             else {
                 if !model.showClaude { alerts.cancel("claude") }
                 if !model.showCodex { alerts.cancel("codex") }
+                if !model.showGemini { alerts.cancel("gemini") }
             }
             history.recordLive(liveRows, user: user, now: n)
         }
@@ -2751,8 +3068,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func sendNextAlert() {
         guard historyWriter, !sending, enabled, Bundle.main.bundleURL.pathExtension == "app",
               !(Bundle.main.bundleIdentifier ?? "").isEmpty else { return }
-        let n = millis(Date()), keys = UsageAccount(now: n).keys.filter { $0.key == "claude" ? model.showClaude : model.showCodex }
-        guard let c = alerts.nextLive(claude: model.claude, codex: codex, keys: keys, now: n, enabled: enabled,
+        let n = millis(Date()), keys = UsageAccount(now: n).keys.filter { Pane(rawValue: $0.key).map(model.shows) ?? false }
+        guard let c = alerts.nextLive(claude: model.claude, codex: codex, gemini: model.gemini, keys: keys, now: n, enabled: enabled,
                                       models: modelAlerts, skipped: permission == false) else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
@@ -2811,12 +3128,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// 보일 칸 이름 중 가장 긴 것에 맞춰 이름 칸을 늘린다(최대 64, 기본 이름만 있으면 0 — 지금 모양 그대로)
     private func updateLabelExtra() {
-        let font = NSFont.systemFont(ofSize: 11)
-        let names = (model.showClaude ? model.claude.visibleWindows(showModels: model.showModels) : [])
-            + (model.showCodex ? model.codex.visibleWindows(showModels: model.showModels) : [])
-        let widest = names.map { ($0.label as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        let base: CGFloat = L10n.current == "en" ? 40 : 30
-        let extra = min(64, max(0, (widest - base).rounded(.up)))
+        let extra = labelExtra(model)
         if model.appearance.labelExtra != extra { model.appearance.labelExtra = extra }
     }
 
@@ -2826,6 +3138,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         activity.ensure()
         if let reason = ClaudeActivityWatcher.due(now: Date(), lastAsked: usageAskedAt, pending: activity.pending()) {
             askClaudeUsage(reason)
+        }
+    }
+
+    /// Antigravity `agy /quota` 로 Gemini 한도를 묻는다(5분마다·새로고침·켤 때). 로그인 전이면 묻지 않는다
+    private func askGemini() {
+        guard !askingGemini, model.showGemini, GeminiQuota.blockedReason() == nil else { return }
+        askingGemini = true
+        DispatchQueue.global(qos: .utility).async {
+            GeminiQuota.fetch()
+            DispatchQueue.main.async {
+                self.askingGemini = false
+                self.refreshLocal()
+            }
         }
     }
 
@@ -2952,6 +3277,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         model.claude = claude.read(now: model.now)
         let codexSwitched = codex.readLog(now: model.now)
         model.codex = codex.current
+        // Gemini 칸을 고른 적이 없으면 agy 로그인 여부를 따라 저절로 켜고 끈다(로그인하면 곧 값을 묻는다)
+        if !Shown.geminiChosen {
+            let auto = Shown.showGemini()
+            if auto != model.showGemini {
+                model.showGemini = auto
+                if auto { askGemini() } else if historyWriter { alerts.cancel("gemini") }
+                fitTrendWindow()
+            }
+        }
+        // 회사 칸이 하나도 안 남으면(Claude·ChatGPT 를 끄고 저절로 켜진 Gemini 만 보다가 agy 에서 로그아웃) Claude 를 보인다 — Windows 판과 같다
+        if !model.showClaude && !model.showCodex && !model.showGemini { model.showClaude = true }
+        model.gemini = GeminiQuota.read(now: model.now)
         updateLabelExtra()
         syncUsage()
         refreshSessions()
@@ -2973,6 +3310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @objc private func refreshServer() {
+        askGemini()
         guard model.showCodex else { return }  // ChatGPT 칸을 껐으면 codex 를 띄우지 않는다
         codex.refreshServer { [weak self] in
             guard let self else { return }
@@ -3090,6 +3428,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             case .codex where model.showCodex:
                 add(T("ChatGPT (Codex 한도)"), model.codex)
                 lines.append(T("Codex 서버 확인 {0}", codex.serverCheckedAt.map(clock) ?? T("전")) + (codex.serverError.map { " — \($0)" } ?? ""))
+            case .gemini where model.showGemini:
+                add(T("Gemini (Antigravity 한도)"), model.gemini)
+                let error = GeminiQuota.blockedReason() ?? GeminiQuota.lastError
+                lines.append(T("Antigravity /quota 확인 {0}", GeminiQuota.lastCheckedAt.map(clock) ?? T("전")) + (error.map { " — \($0)" } ?? ""))
             default:
                 break
             }
@@ -3126,6 +3468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         for pane in model.order {
             if pane == .claude && model.showClaude { menu.addItem(summaryItem("Claude", model.claude, now: now)) }
             if pane == .codex && model.showCodex { menu.addItem(summaryItem("ChatGPT", model.codex, now: now)) }
+            if pane == .gemini && model.showGemini { menu.addItem(summaryItem("Gemini", model.gemini, now: now)) }
         }
         let details = NSMenu()
         for line in detailLines() {
@@ -3294,6 +3637,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         submenu.addItem(menuItem(T("세션"), #selector(toggleSessions)))
         submenu.addItem(menuItem("Claude", #selector(toggleClaude)))
         submenu.addItem(menuItem("ChatGPT", #selector(toggleCodex)))
+        submenu.addItem(menuItem("Gemini", #selector(toggleGemini)))
         submenu.addItem(menuItem(T("모델별 한도 (Fable 등)"), #selector(toggleModelDisplay)))
         submenu.addItem(.separator())
         submenu.addItem(orderMenuItem())
@@ -3333,7 +3677,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         model.foldSessions = fold
         model.foldClaude = fold
         model.foldCodex = fold
-        for key in [Shown.foldSessionsKey, Shown.foldClaudeKey, Shown.foldCodexKey] { UserDefaults.standard.set(fold, forKey: key) }
+        model.foldGemini = fold
+        for key in [Shown.foldSessionsKey, Shown.foldClaudeKey, Shown.foldCodexKey, Shown.foldGeminiKey] { UserDefaults.standard.set(fold, forKey: key) }
         model.hovered = nil
         afterUpdate()
     }
@@ -3434,8 +3779,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         afterUpdate()
     }
 
-    @objc private func toggleClaude() { setShown(claude: !model.showClaude, codex: model.showCodex) }
-    @objc private func toggleCodex() { setShown(claude: model.showClaude, codex: !model.showCodex) }
+    @objc private func toggleClaude() { setShown(claude: !model.showClaude, codex: model.showCodex, gemini: model.showGemini) }
+    @objc private func toggleCodex() { setShown(claude: model.showClaude, codex: !model.showCodex, gemini: model.showGemini) }
+    @objc private func toggleGemini() { setShown(claude: model.showClaude, codex: model.showCodex, gemini: !model.showGemini) }
 
     @objc private func toggleSessions() {
         model.showSessions.toggle()
@@ -3443,17 +3789,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         afterUpdate()
     }
 
-    private func setShown(claude: Bool, codex: Bool) {
-        guard claude || codex else { return }  // 둘 다 끄면 빈 창이 되므로 하나는 남긴다
+    private func setShown(claude: Bool, codex: Bool, gemini: Bool) {
+        guard claude || codex || gemini else { return }  // 다 끄면 빈 창이 되므로 하나는 남긴다
         let codexTurnedOn = codex && !model.showCodex
+        let geminiTurnedOn = gemini && !model.showGemini
+        // Gemini 는 바꿨을 때만 기억한다(고른 적이 없으면 agy 로그인을 따라 저절로 켜지는 것을 남긴다)
+        if gemini != model.showGemini { UserDefaults.standard.set(gemini, forKey: Shown.geminiKey) }
         model.showClaude = claude
         model.showCodex = codex
+        model.showGemini = gemini
         UserDefaults.standard.set(claude, forKey: Shown.claudeKey)
         UserDefaults.standard.set(codex, forKey: Shown.codexKey)
         if historyWriter && !claude { alerts.cancel("claude") }
         if historyWriter && !codex { alerts.cancel("codex") }
+        if historyWriter && !gemini { alerts.cancel("gemini") }
+        if geminiTurnedOn { model.gemini = GeminiQuota.read(now: Date()) }
+        updateLabelExtra()
         syncUsage()
-        if codexTurnedOn { refreshServer() }
+        if codexTurnedOn { refreshServer() } else if geminiTurnedOn { askGemini() }
+        fitTrendWindow()
         afterUpdate()
     }
 
@@ -3488,6 +3842,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .codex:
             model.foldCodex.toggle()
             UserDefaults.standard.set(model.foldCodex, forKey: Shown.foldCodexKey)
+        case .gemini:
+            model.foldGemini.toggle()
+            UserDefaults.standard.set(model.foldGemini, forKey: Shown.foldGeminiKey)
         }
         model.hovered = nil
         afterUpdate()
@@ -3561,6 +3918,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             switch pane {
             case .claude where model.showClaude: return group("Claude", model.claude, claudeTint)
             case .codex where model.showCodex: return group("ChatGPT", model.codex, codexTint)
+            case .gemini where model.showGemini: return group("Gemini", model.gemini, geminiTint)
             default: return nil
             }
         }
@@ -3746,10 +4104,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             menuItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         case #selector(toggleClaude):
             menuItem.state = model.showClaude ? .on : .off
-            return model.showCodex  // 혼자 켜져 있으면 끌 수 없다(흐리게)
+            return model.showCodex || model.showGemini  // 혼자 켜져 있으면 끌 수 없다(흐리게)
         case #selector(toggleCodex):
             menuItem.state = model.showCodex ? .on : .off
-            return model.showClaude
+            return model.showClaude || model.showGemini
+        case #selector(toggleGemini):
+            menuItem.state = model.showGemini ? .on : .off
+            return model.showClaude || model.showCodex
         case #selector(toggleSessions):
             menuItem.state = model.showSessions ? .on : .off
         case #selector(chooseDisplayMode(_:)):
@@ -3762,7 +4123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(moveOrderUp(_:)):
             return menuItem.tag > 0  // 맨 위 칸은 더 올릴 수 없다
         case #selector(foldAll(_:)):
-            let folds = [model.foldSessions, model.foldClaude, model.foldCodex]
+            let folds = [model.foldSessions, model.foldClaude, model.foldCodex, model.foldGemini]
             return menuItem.tag == 1 ? !folds.allSatisfy { $0 } : folds.contains(true)
         case #selector(chooseLanguage(_:)):
             menuItem.state = (menuItem.representedObject as? String) == L10n.choice ? .on : .off
@@ -4221,6 +4582,12 @@ func takeSingleInstanceLock() -> Bool {
     print(describe(T("ChatGPT · 기록"), fromLog ?? ProviderSnapshot(message: T("최근 기록 없음")), now: now))
     print(describe(T("ChatGPT · 서버"), codex.fromServer ?? ProviderSnapshot(message: codex.serverError ?? T("실패")), now: now))
     print(describe(T("ChatGPT · 표시"), codex.current, now: now))
+    let geminiStarted = Date()
+    let geminiError = GeminiQuota.fetch()
+    let geminiSeconds = Date().timeIntervalSince(geminiStarted)
+    print(describe("Gemini", GeminiQuota.read(now: Date()), now: Date()))
+    print("  " + T("Antigravity /quota: {0}", geminiError ?? T("됨 · {0}초 · {1}", String(format: "%.1f", geminiSeconds),
+                                                                     GeminiQuota.findAgy() ?? "-")))
     let sessionsAt = Date()
     print(describeSessions(sortSessions(ClaudeSessionReader().read(now: sessionsAt) + CodexSessionReader().read(now: sessionsAt)), now: sessionsAt))
 }
@@ -4273,8 +4640,15 @@ private func fillSnapshotSample(_ model: UsageModel) {
     model.order = Pane.standard
     model.showClaude = true
     model.showCodex = true
+    model.showGemini = true
     model.showSessions = true
     let weekly = LimitWindow(id: "weekly", minutes: 10_080, usedPercent: 0, resetsAt: now.addingTimeInterval(3 * 86_400))
+    model.gemini = ProviderSnapshot(windows: [
+        LimitWindow(id: "gemini-5h", minutes: 300, usedPercent: 36, resetsAt: now.addingTimeInterval(4 * 3600)),
+        LimitWindow(id: "gemini-weekly", minutes: 10_080, usedPercent: 12, resetsAt: now.addingTimeInterval(5 * 86_400)),
+        LimitWindow(id: "3p-5h", minutes: 300, usedPercent: 0, resetsAt: nil, name: GeminiQuota.otherModels, qualify: true),
+        LimitWindow(id: "3p-weekly", minutes: 10_080, usedPercent: 0, resetsAt: nil, name: GeminiQuota.otherModels, qualify: true),
+    ], observedAt: now)
     model.claude = ProviderSnapshot(windows: [
         LimitWindow(id: "5h", minutes: 300, usedPercent: 18, resetsAt: now.addingTimeInterval(3600)), weekly
     ], observedAt: now)
@@ -4294,11 +4668,12 @@ private func fillSnapshotSample(_ model: UsageModel) {
     fillSnapshotSample(model)
     let now = model.now
     func group(_ name: String, _ snap: ProviderSnapshot, _ color: Color) -> MenuBarGauge.Group {
-        MenuBarGauge.Group(tint: NSColor(color), rings: snap.visibleWindows(showModels: true).map {
+        MenuBarGauge.Group(tint: NSColor(color), rings: snap.visibleWindows(showModels: model.showModels).map {
             MenuBarGauge.Ring(tip: name, left: $0.leftPercent(now: now))
         })
     }
-    let layout = MenuBarGauge.layout(groups: [group("Claude", model.claude, claudeTint), group("ChatGPT", model.codex, codexTint)],
+    let layout = MenuBarGauge.layout(groups: [group("Claude", model.claude, claudeTint), group("ChatGPT", model.codex, codexTint),
+                                              group("Gemini", model.gemini, geminiTint)],
                                      waiting: 1, size: size, barHeight: bar)
     let scale: CGFloat = 4, margin: CGFloat = 8
     let width = layout.size.width + margin * 2
@@ -4325,17 +4700,21 @@ private func fillSnapshotSample(_ model: UsageModel) {
     model.foldSessions = fold
     model.foldClaude = fold
     model.foldCodex = fold
+    model.foldGemini = fold
     model.hovered = hovered
     if sample {
         fillSnapshotSample(model)
+        if let models = ProcessInfo.processInfo.environment["AIUSAGE_SNAPSHOT_MODELS"] { model.showModels = models == "1" }
     } else {
         model.claude = ClaudeReader().read(now: model.now)
         let codex = CodexReader()
         codex.readLog()
         codex.readServerSync()
         model.codex = codex.current
+        model.gemini = GeminiQuota.read(now: model.now)
         model.sessions = sortSessions(ClaudeSessionReader().read(now: model.now) + CodexSessionReader().read(now: model.now))
     }
+    model.appearance.labelExtra = labelExtra(model)
     let content: AnyView = panel ? AnyView(SessionPanelView(model: model)) : AnyView(PetView(model: model))
     let view = content
         .background(Color(red: 0.12, green: 0.12, blue: 0.13, opacity: panel ? 1 : model.appearance.opacity))
@@ -4477,11 +4856,13 @@ private struct UsageAccount: Equatable {
     let claude: String?
     let org: String?
     let codex: String?
+    let gemini: String?
     let since: Int64
     init(now: Int64) {
         claude = ClaudeCodeAccount.identity()
         org = ClaudeCodeAccount.organization()
         codex = CodexReader.currentAccount()
+        gemini = GeminiQuota.account()
         let saved = readJSONObject(AccountSwitch.path)?["claude"] as? [String: Any]
         since = saved == nil ? 0 : saved?["id"] as? String == claude
             ? (validMillis(number(saved?["since"]).map { $0 * 1000 }) ?? 0) : now
@@ -4491,7 +4872,7 @@ private struct UsageAccount: Equatable {
         return SHA256.hash(data: Data((provider + "\0" + id).utf8)).map { String(format: "%02x", $0) }.joined()
     }
     var keys: [String: String] {
-        ["claude": Self.hash("claude", claude), "codex": Self.hash("codex", codex)].compactMapValues { $0 }
+        ["claude": Self.hash("claude", claude), "codex": Self.hash("codex", codex), "gemini": Self.hash("gemini", gemini)].compactMapValues { $0 }
     }
 }
 
@@ -4507,7 +4888,7 @@ private struct UsageEvent: Codable, Hashable {
     var quality: String
     var slot: String?
     var valid: Bool {
-        v == 1 && ["claude", "codex"].contains(provider) && account.utf8.count == 64 &&
+        v == 1 && ["claude", "codex", "gemini"].contains(provider) && account.utf8.count == 64 &&
         (0...Int(Int32.max)).contains(minutes) && (minutes > 0 || resetMs != nil) && (0...100).contains(used) &&
         (1...lastTimestamp).contains(atMs) && (1...lastTimestamp).contains(resetMs ?? 1) &&
         ["observed","rough"].contains(quality)
@@ -4522,8 +4903,8 @@ private struct UsageEvent: Codable, Hashable {
         try c.encode(source, forKey: .source); try c.encode(quality, forKey: .quality)
         try c.encodeIfPresent(slot, forKey: .slot)
     }
-    static func liveRows(claude: ProviderSnapshot, codex: CodexReader) -> [UsageEvent] {
-        claude.observations + (codex.fromLog?.observations ?? []) + (codex.fromServer?.observations ?? [])
+    static func liveRows(claude: ProviderSnapshot, codex: CodexReader, gemini: ProviderSnapshot) -> [UsageEvent] {
+        claude.observations + (codex.fromLog?.observations ?? []) + (codex.fromServer?.observations ?? []) + gemini.observations
     }
     var eventKey: UsageEvent { var copy = self; copy.slot = nil; copy.quality = ""; return copy }
     static func ordered(_ a: Self, _ b: Self) -> Bool {
@@ -4547,6 +4928,9 @@ private struct UsageEvent: Codable, Hashable {
         }
     }
 }
+
+/// 모델별 한도 한 줄의 관측(모델 묶음 이름과 함께) — 「모델별 한도도 알림」에만 쓴다
+fileprivate struct ModelRow { let model: String; let event: UsageEvent }
 
 private struct SourceScan {
     struct Stamp: Equatable { let size: Int; let modified: Date }
@@ -4670,7 +5054,7 @@ private struct Generations {
                 if let last = previousDesktop, last - row.used >= 20 { unknown -= 1 }
                 previousDesktop = row.used
                 key = unknown
-            } else if row.provider == "codex" {
+            } else if row.provider == "codex" || row.provider == "gemini" {
                 let possible = anchors.filter { $0-weekMs <= row.atMs && row.atMs < $0 }
                 if possible.count == 1, let only = possible.first { key = only }
             }
@@ -4780,7 +5164,7 @@ private struct TrendResult: Encodable {
     }
     static func calculate(_ rows: [UsageEvent], user: UsageAccount, now: Int64) -> [String: Self] {
         let keys = user.keys
-        return Dictionary(uniqueKeysWithValues: ["claude","codex"].map { p in
+        return Dictionary(uniqueKeysWithValues: ["claude","codex","gemini"].map { p in
             (p, Self(rows.filter { $0.provider == p && $0.account == keys[p] && $0.minutes == 10080 &&
                 $0.atMs <= now && $0.atMs >= now - 35 * dayMs }, now: now))
         })
@@ -4884,12 +5268,15 @@ private struct AlertScope: Hashable {
     }
     static func parse(_ suffix: Substring) -> AlertScope? {
         if let m = Int(suffix), m >= 0, String(m) == suffix { return AlertScope(minutes: m, model: nil) }
-        let prefix = "10080/model/"
-        guard suffix.hasPrefix(prefix), suffix.count > prefix.count else { return nil }
-        var text = String(suffix.dropFirst(prefix.count)).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        // 「<분>/model/<이름>」 — Claude 모델별 주간은 10080, Gemini 의 Claude·GPT 묶음은 300·10080
+        guard let slash = suffix.firstIndex(of: "/"), let m = Int(suffix[..<slash]), m >= 0, String(m) == suffix[..<slash] else { return nil }
+        let rest = suffix[suffix.index(after: slash)...]
+        let prefix = "model/"
+        guard rest.hasPrefix(prefix), rest.count > prefix.count else { return nil }
+        var text = String(rest.dropFirst(prefix.count)).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         while text.count % 4 != 0 { text += "=" }
         guard let data = Data(base64Encoded: text), let name = String(data: data, encoding: .utf8) else { return nil }
-        let scope = AlertScope(minutes: 10080, model: name)
+        let scope = AlertScope(minutes: m, model: name)
         return scope.suffix == suffix ? scope : nil
     }
     static func ordered(_ a: Self, _ b: Self) -> Bool {
@@ -4931,7 +5318,7 @@ private final class LimitAlerts {
         } catch { return false }
     }
     func cancel(_ provider: String? = nil) {
-        if let provider { cancellations.insert(provider) } else { cancellations.formUnion(["claude", "codex"]) }
+        if let provider { cancellations.insert(provider) } else { cancellations.formUnion(["claude", "codex", "gemini"]) }
         _ = applyCancellations()
     }
     /// 「한도 알림」을 끄면 전부, 「모델별 한도도 알림」만 끄면 모델별 한도의 초기화 대기를 지운다(꺼진 동안은 판단하지 않는다)
@@ -4942,9 +5329,9 @@ private final class LimitAlerts {
 
     private func applyCancellations() -> Bool {
         guard cancelModels || !cancellations.isEmpty else { return true }
-        func isModelKey(_ k: String) -> Bool {
-            guard k.hasPrefix("claude/"), let slash = k.dropFirst("claude/".count).firstIndex(of: "/") else { return false }
-            return AlertScope.parse(k[k.index(after: slash)...])?.model != nil
+        func isModelKey(_ k: String) -> Bool {  // 「회사/계정/창」의 창 부분이 모델별 한도인지
+            let parts = k.split(separator: "/", maxSplits: 2, omittingEmptySubsequences: false)
+            return parts.count == 3 && AlertScope.parse(parts[2])?.model != nil
         }
         var next = state
         for k in next.windows.keys where next.windows[k]?.pending == true &&
@@ -4959,18 +5346,18 @@ private final class LimitAlerts {
     }
 
     /// 실제 창과 같은 판단: 지금 읽은 원천 값으로. 모델별 한도는 「모델별 한도도 알림」이 켜졌을 때만
-    func nextLive(claude: ProviderSnapshot, codex: CodexReader, keys: [String: String], now: Int64,
+    func nextLive(claude: ProviderSnapshot, codex: CodexReader, gemini: ProviderSnapshot, keys: [String: String], now: Int64,
                   enabled: Bool, models: Bool, skipped: Bool = false) -> (notice: AlertNotice, state: AlertFile)? {
         applyPreferences(enabled: enabled, models: models)
         guard enabled else { return nil }
-        return next(UsageEvent.liveRows(claude: claude, codex: codex), keys: keys, now: now, skipped: skipped,
-                    modelRows: models ? claude.modelObservations : nil)
+        return next(UsageEvent.liveRows(claude: claude, codex: codex, gemini: gemini), keys: keys, now: now, skipped: skipped,
+                    modelRows: models ? claude.modelObservations + gemini.modelObservations : nil)
     }
 
     // Return a single transition. Adapters request permission / wait for the balloon, then
     // re-evaluate against the current account and clock before reserving this transition.
     func next(_ rows: [UsageEvent], keys: [String: String], now: Int64, skipped: Bool = false,
-              modelRows: [String: UsageEvent]? = nil) -> (notice: AlertNotice, state: AlertFile)? {
+              modelRows: [ModelRow]? = nil) -> (notice: AlertNotice, state: AlertFile)? {
         guard healthy, applyCancellations() else { return nil }
         var next = state
         for p in keys.keys.sorted() {
@@ -4979,18 +5366,22 @@ private final class LimitAlerts {
             let live = rows.filter { $0.provider == p && $0.account == account && $0.valid && $0.atMs <= now }
             var groups: [AlertScope: [UsageEvent]] = [:]
             for e in live { groups[AlertScope(minutes: e.minutes, model: nil), default: []].append(e) }
-            if p == "claude", let modelRows {
-                for (name, e) in modelRows where e.valid && e.account == account && e.atMs <= now { groups[AlertScope(minutes: e.minutes, model: name)] = [e] }
+            if let modelRows {
+                for r in modelRows where r.event.provider == p && r.event.valid && r.event.account == account && r.event.atMs <= now {
+                    groups[AlertScope(minutes: r.event.minutes, model: r.model)] = [r.event]
+                }
             }
             for key in next.windows.keys where key.hasPrefix(prefix) {
                 guard let saved = AlertScope.parse(key.dropFirst(prefix.count)),
-                      saved.model == nil || (p == "claude" && modelRows != nil), groups[saved] == nil else { continue }
+                      saved.model == nil || modelRows != nil, groups[saved] == nil else { continue }
                 groups[saved] = []
             }
             for scope in groups.keys.sorted(by: AlertScope.ordered) {
                 let m = scope.minutes
                 let k = prefix + scope.suffix, duration = Int64(m)*60_000
-                let title = Pane(rawValue: p)!.title, label = scope.model ?? windowLabel(minutes: m)
+                let title = Pane(rawValue: p)!.title
+                // Gemini 의 Claude·GPT 묶음은 창이 둘이라 「Claude·GPT 5시간」처럼 창 길이를 붙인다
+                let label = scope.model.map { p == "gemini" ? "\($0) \(windowLabel(minutes: m))" : $0 } ?? windowLabel(minutes: m)
                 let window = groups[scope] ?? []
                 let resets = window.compactMap(\.resetMs)
                 let eligible = window.filter { e in
@@ -5111,9 +5502,10 @@ private func recordOnce(now: Int64) throws -> Int {
     let date = instant(now), codex = CodexReader()
     let claude = ClaudeReader().read(now: date)
     codex.readLog(now: date)
+    let gemini = GeminiQuota.read(now: date)
     let history = UsageHistory()
     let retained = history.rows.filter { $0.atMs >= now - 35 * dayMs }.count
-    guard history.recordLive(UsageEvent.liveRows(claude: claude, codex: codex), user: UsageAccount(now: now), now: now)
+    guard history.recordLive(UsageEvent.liveRows(claude: claude, codex: codex, gemini: gemini), user: UsageAccount(now: now), now: now)
     else { throw CocoaError(.fileWriteUnknown) }
     return history.rows.count - retained
 }
@@ -5132,9 +5524,11 @@ private func alertsOnce(_ args: [String], now: Int64) throws -> String {
     let date = instant(now), codex = CodexReader()
     let claude = ClaudeReader().read(now: date)
     codex.readLog(now: date)
+    let gemini = GeminiQuota.read(now: date)
     let alerts = LimitAlerts()
     var notices: [[String: Any]] = []
-    while let c = alerts.nextLive(claude: claude, codex: codex, keys: UsageAccount(now: now).keys, now: now, enabled: enabled, models: models) {
+    while let c = alerts.nextLive(claude: claude, codex: codex, gemini: gemini, keys: UsageAccount(now: now).keys, now: now,
+                                  enabled: enabled, models: models) {
         guard alerts.save(c.state) else { throw CocoaError(.fileWriteUnknown) }
         let n = c.notice
         notices.append(["kind": n.kind, "provider": n.provider, "minutes": n.minutes, "scope": n.model == nil ? "overall" : "model",
@@ -5207,6 +5601,16 @@ private final class TrendModel: ObservableObject {
     var now = millis(Date())
 }
 private func roundedPercent(_ n: Double) -> Int { Int(floor(n + 0.5)) }
+/// 줄 이름 칸을 넓힐 만큼 — 켜 둔 칸에 보이는 가장 긴 이름(「Claude·GPT 5시간」 등)에 맞춘다(창과 --snapshot 이 같이 쓴다)
+func labelExtra(_ model: UsageModel) -> CGFloat {
+    let font = NSFont.systemFont(ofSize: 11)
+    let names = Pane.providers.filter { model.shows($0) }.flatMap { model.snapshot($0).visibleWindows(showModels: model.showModels) }
+    let widest = names.map { ($0.label as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+    let base: CGFloat = L10n.current == "en" ? 40 : 30
+    return min(64, max(0, (widest - base).rounded(.up)))
+}
+/// 사용 추이 창 높이 — 회사 카드가 셋이면 한 장만큼 더 높게(Windows 판과 같다)
+func trendHeight(_ cards: Int) -> CGFloat { cards >= 3 ? 690 : 490 }
 private struct TrendScreen: View {
     @ObservedObject var data: TrendModel
     @ObservedObject var model: UsageModel
@@ -5223,7 +5627,7 @@ private struct TrendScreen: View {
                 tab(T("이번 주"), month: false)
                 tab(T("지난 4주"), month: true)
             }.padding(2).background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 7))
-            ForEach(model.order.filter { ($0 == .claude && model.showClaude) || ($0 == .codex && model.showCodex) }, id: \.rawValue) { pane in
+            ForEach(model.order.filter { $0 != .sessions && model.shows($0) }, id: \.rawValue) { pane in
                 if let r = data.results[pane.rawValue] {
                     Divider()
                     TrendCard(pane: pane, result: r, now: data.now, month: data.month)
@@ -5237,7 +5641,7 @@ private struct TrendScreen: View {
 
 private struct TrendCard: View {
     let pane: Pane, result: TrendResult, now: Int64, month: Bool
-    var tint: Color { pane == .claude ? claudeTint : codexTint }
+    var tint: Color { pane.tint }
     func date(_ key: String) -> Date {
         let f = DateFormatter(); f.locale = Locale(identifier:"en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"
         return f.date(from:key) ?? instant(now)
@@ -5343,7 +5747,8 @@ private struct TrendCard: View {
 @MainActor private func trendPNG(_ result: [String:TrendResult], now: Int64, month: Bool, path: String) throws {
     _ = NSApplication.shared
     let data = TrendModel(); data.results = result; data.now = now; data.month = month
-    let content = TrendScreen(data:data,model:UsageModel()).frame(width:630,height:490)
+    let model = UsageModel()
+    let content = TrendScreen(data:data,model:model).frame(width:630,height:trendHeight(Pane.providers.filter { model.shows($0) }.count))
     let renderer = ImageRenderer(content:content); renderer.scale = 2
     guard let cg = renderer.cgImage, let png = NSBitmapImageRep(cgImage:cg).representation(using:.png,properties:[:])
     else { throw CocoaError(.fileWriteUnknown) }

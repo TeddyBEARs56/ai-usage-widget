@@ -28,20 +28,18 @@ sealed class MainForm : Form
     readonly BalloonPresenter balloons;
     bool showModels = Settings.Read(Settings.ShowModelLimits) == 1;
     bool modelAlerts = Settings.Read(Settings.ModelLimitAlerts) == 1;
-    // 창에 보일 칸(오른쪽 클릭 「Claude 보이기」「ChatGPT 보이기」, 맥판과 같다). 둘 중 하나는 꼭 남는다
-    bool showClaude = Settings.Read(Settings.ShowClaude) == 1 || Settings.Read(Settings.ShowCodex) == 0;
+    // 창에 보일 칸(오른쪽 클릭 보기 › Claude·ChatGPT·Gemini, 맥판과 같다). 하나는 꼭 남는다
+    bool showClaude = Settings.Read(Settings.ShowClaude) == 1 || (Settings.Read(Settings.ShowCodex) == 0 && !Settings.ShowGeminiNow);
     bool showCodex = Settings.Read(Settings.ShowCodex) == 1;
-    /// 켜 둔 Claude·ChatGPT 칸을 고른 순서대로(작업 표시줄 게이지·사용 추이가 쓴다)
-    Pane[] Panes => order.Where(p => p == Pane.Claude ? showClaude : p == Pane.Codex && showCodex).ToArray();
+    bool showGemini = Settings.ShowGeminiNow;
+    bool Shows(Pane pane) => pane switch { Pane.Claude => showClaude, Pane.Codex => showCodex, Pane.Gemini => showGemini, _ => false };
+    bool Shows(string provider) => provider switch { "claude" => showClaude, "codex" => showCodex, "gemini" => showGemini, _ => false };
+    /// 켜 둔 회사 칸을 고른 순서대로(작업 표시줄 게이지·사용 추이가 쓴다)
+    Pane[] Panes => order.Where(Shows).ToArray();
     /// 떠 있는 창에 그릴 칸: 고른 순서대로, 켜 둔 칸만(세션은 열린 세션이 있을 때만) — 맥판과 같다
-    List<Pane> ShownPanes => order.Where(p => p switch
-    {
-        Pane.Sessions => SessionRows > 0,
-        Pane.Codex => showCodex,
-        _ => showClaude,
-    }).ToList();
+    List<Pane> ShownPanes => order.Where(p => p == Pane.Sessions ? SessionRows > 0 : Shows(p)).ToList();
 
-    List<UsageEvent> LiveRows() => UsageEvent.LiveRows(claudeSnap,codex);
+    List<UsageEvent> LiveRows() => UsageEvent.LiveRows(claudeSnap,codex,geminiSnap);
 
     void SyncUsage(bool allowScan = true)
     {
@@ -54,6 +52,7 @@ sealed class MainForm : Form
             // 숨긴 칸은 알리지 않는다(맥판과 같다): 기다리던 초기화 알림도 지운다
             if (!showClaude) alerts.Cancel("claude");
             if (!showCodex) alerts.Cancel("codex");
+            if (!showGemini) alerts.Cancel("gemini");
         }
         history.RecordLive(LiveRows(),user,n);
         if (trend != null)
@@ -95,7 +94,7 @@ sealed class MainForm : Form
     {
         if (trend == null)
         {
-            trend = new TrendForm();
+            trend = new TrendForm(Panes);
             trend.FormClosed += (_,_) => trend = null;
             trend.Show();
         }
@@ -120,7 +119,7 @@ sealed class MainForm : Form
             return;
         }
         var n = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-        var c = alerts.NextLive(claudeSnap, codex, n, enabled, modelAlerts, provider => provider == "claude" ? showClaude : showCodex);
+        var c = alerts.NextLive(claudeSnap, codex, geminiSnap, n, enabled, modelAlerts, Shows);
         if (c == null) return;
         if (!Settings.LimitAlerts || (c.Notice.Model != null && !modelAlerts) ||
             UsageAccount.Read(n).Keys().GetValueOrDefault(c.Notice.Provider) != c.Notice.Account) return;
@@ -150,17 +149,22 @@ sealed class MainForm : Form
         SendAlert();
     }
 
-    void SetShown(bool claudeOn, bool codexOn)
+    void SetShown(bool claudeOn, bool codexOn, bool geminiOn)
     {
-        if (!claudeOn && !codexOn) return;  // 둘 다 끄면 빈 창이 되므로 하나는 남긴다
+        if (!claudeOn && !codexOn && !geminiOn) return;  // 다 끄면 빈 창이 되므로 하나는 남긴다
         var codexTurnedOn = codexOn && !showCodex;
+        var geminiTurnedOn = geminiOn && !showGemini;
         showClaude = Settings.Save(Settings.ShowClaude, claudeOn ? 1 : 0, showClaude ? 1 : 0) == 1;
         showCodex = Settings.Save(Settings.ShowCodex, codexOn ? 1 : 0, showCodex ? 1 : 0) == 1;
-        if (!showClaude && !showCodex) showClaude = true;
+        // Gemini 는 바꿨을 때만 기억한다(고른 적이 없으면 agy 로그인을 따라 저절로 켜지는 것을 남긴다)
+        if (geminiOn != showGemini) showGemini = Settings.Save(Settings.ShowGemini, geminiOn ? 1 : 0, showGemini ? 1 : 0) == 1;
+        if (!showClaude && !showCodex && !showGemini) showClaude = true;
         if (!showClaude) alerts.Cancel("claude");
         if (!showCodex) alerts.Cancel("codex");
+        if (!showGemini) alerts.Cancel("gemini");
+        if (geminiTurnedOn) geminiSnap = GeminiQuota.Read(DateTimeOffset.Now);
         SyncUsage();
-        if (codexTurnedOn) RefreshServer();
+        if (codexTurnedOn) RefreshServer(); else if (geminiTurnedOn) AskGemini();
         FitSize();
         Redraw();
     }
@@ -183,12 +187,12 @@ sealed class MainForm : Form
     readonly System.Windows.Forms.Timer usageTimer = new() { Interval = 5_000 };
     readonly ClaudeActivityWatcher activity = new();
     readonly ContextMenuStrip menu = new();
-    ProviderSnapshot claudeSnap = new(), codexSnap = new();
+    ProviderSnapshot claudeSnap = new(), codexSnap = new(), geminiSnap = new();
     Pane[] order = Settings.Order;
     DateTimeOffset now = DateTimeOffset.Now;
     DateTimeOffset? usageAskedAt;
     HashSet<string> measuredNames = new(StringComparer.Ordinal);
-    bool fetching, updating, useRegion, askingUsage;
+    bool fetching, updating, useRegion, askingUsage, askingGemini;
     Font? fontName, fontSmall, fontRow, fontPercent;
 
     int backgroundLevel = Settings.Read(Settings.Background);
@@ -219,6 +223,7 @@ sealed class MainForm : Form
     bool sessionsFolded = Settings.Read(Settings.FoldSessions) == 1;
     bool claudeFolded = Settings.Read(Settings.FoldClaude) == 1;
     bool codexFolded = Settings.Read(Settings.FoldCodex) == 1;
+    bool geminiFolded = Settings.Read(Settings.FoldGemini) == 1;
     readonly List<(Rectangle Row, string Pane)> headerHits = [];
     SessionPopup? popup;
     readonly List<(Rectangle Row, AgentSession Session)> sessionHits = [];
@@ -398,6 +403,14 @@ sealed class MainForm : Form
         claudeSnap = claude.Read(now);
         var codexSwitched = codex.ReadLog(now);
         codexSnap = codex.Current;
+        // Gemini 칸을 고른 적이 없으면 agy 로그인 여부를 따라 저절로 켜고 끈다(로그인하면 곧 값을 묻는다)
+        if (!Settings.Chosen(Settings.ShowGemini) && Settings.ShowGeminiNow is var auto && auto != showGemini)
+        {
+            showGemini = auto;
+            if (!showClaude && !showCodex && !showGemini) showClaude = true;
+            if (auto) AskGemini();
+        }
+        geminiSnap = GeminiQuota.Read(now);
         SyncUsage();
         FitSize();
         Redraw();
@@ -406,6 +419,7 @@ sealed class MainForm : Form
 
     async void RefreshServer(bool retry = true)
     {
+        AskGemini();
         if (fetching || !showCodex) return;  // ChatGPT 칸을 껐으면 codex 를 띄우지 않는다
         fetching = true;
         try
@@ -439,6 +453,22 @@ sealed class MainForm : Form
         RefreshLocal();
         RefreshServer();
         AskClaudeUsage("새로고침");
+    }
+
+    /// Antigravity `agy /quota` 로 Gemini 한도를 묻는다(5분마다·새로고침·켤 때). 로그인 전이면 묻지 않는다
+    async void AskGemini()
+    {
+        if (askingGemini || !showGemini || GeminiQuota.BlockedReason() != null) return;
+        askingGemini = true;
+        try
+        {
+            await Task.Run(GeminiQuota.FetchAsync);
+        }
+        finally
+        {
+            askingGemini = false;
+        }
+        if (!IsDisposed) RefreshLocal();
     }
 
     /// 지금 `claude /usage` 를 물을 때인지 본다(처음·Claude Code 응답 직후·5분마다)
@@ -486,7 +516,7 @@ sealed class MainForm : Form
         int count = snap.VisibleWindows(showModels).Count();
         return count == 0 ? 2 : count;
     }
-    bool Folded(ProviderSnapshot snap) => snap == claudeSnap ? claudeFolded : codexFolded;
+    bool Folded(ProviderSnapshot snap) => snap == claudeSnap ? claudeFolded : snap == geminiSnap ? geminiFolded : codexFolded;
     int SectionHeight(ProviderSnapshot snap) => Folded(snap) ? HeaderHeight : HeaderHeight + Rows(snap) * (Content(Gap) + RowHeight);
     /// 세션 칸 줄 수(끄거나 세션이 없으면 0 — 칸이 없어진다). 8개가 넘으면 7줄 + 「외 N개」
     int SessionRows => !showSessions ? 0 : Math.Min(sessions.Count, SessionRow.MaxRows);
@@ -495,6 +525,7 @@ sealed class MainForm : Form
     {
         Pane.Sessions => SessionsHeight,
         Pane.Codex => SectionHeight(codexSnap),
+        Pane.Gemini => SectionHeight(geminiSnap),
         _ => SectionHeight(claudeSnap),
     };
 
@@ -671,7 +702,7 @@ sealed class MainForm : Form
     void MeasureColumns(bool force = false)
     {
         var names = (showClaude ? claudeSnap.VisibleWindows(showModels) : []).Concat(showCodex ? codexSnap.VisibleWindows(showModels) : [])
-            .Select(w => w.Label).ToHashSet(StringComparer.Ordinal);
+            .Concat(showGemini ? geminiSnap.VisibleWindows(showModels) : []).Select(w => w.Label).ToHashSet(StringComparer.Ordinal);
         if (!force && measuredNames.SetEquals(names)) return;
         measuredNames = names;
         using var g = CreateGraphics();
@@ -778,6 +809,9 @@ sealed class MainForm : Form
                     var detail = string.Join(" · ", new[] { "Codex", codexSnap.Plan }.Where(s => !string.IsNullOrEmpty(s)));
                     y = DrawSection(g, "ChatGPT", detail, Palette.ChatGPT, codexSnap, y);
                     break;
+                case Pane.Gemini:
+                    y = DrawSection(g, "Gemini", "Antigravity", Palette.Gemini, geminiSnap, y);
+                    break;
                 default:
                     y = DrawSection(g, "Claude", null, Palette.Claude, claudeSnap, y);
                     break;
@@ -790,7 +824,7 @@ sealed class MainForm : Form
         int left = Content(PadX), right = Width - Content(PadX), header = HeaderHeight;
         // 머리줄 오른쪽 끝 ▲/▼ — 머리줄을 누르면 접고 편다
         var folded = Folded(snap);
-        headerHits.Add((new Rectangle(0, top, Width, header), snap == claudeSnap ? "claude" : "codex"));
+        headerHits.Add((new Rectangle(0, top, Width, header), snap == claudeSnap ? "claude" : snap == geminiSnap ? "gemini" : "codex"));
         int headRight = right - Content(Caret) - Content(6);
         DrawCaret(g, right - Content(Caret), top, header, folded);
         using (var brush = new SolidBrush(dot))
@@ -802,7 +836,7 @@ sealed class MainForm : Form
         if (folded)  // 「● Claude ▬▬── 26%」: 주간 한도만(없으면 첫 한도)
         {
             // 두 칸의 막대가 같은 자리에서 시작하게 이름 칸은 긴 쪽 너비로
-            int barX = left + Content(DotSize) + Content(6) + Math.Max(MeasureText(g, "Claude", fontName!), MeasureText(g, "ChatGPT", fontName!)) + Content(10);
+            int barX = left + Content(DotSize) + Content(6) + new[] { "Claude", "ChatGPT", "Gemini" }.Max(n => MeasureText(g, n, fontName!)) + Content(10);
             var weekly = snap.Windows.FirstOrDefault(w => w.Name == null && w.Minutes == 10_080) ?? snap.Windows.FirstOrDefault(w => w.Name == null);
             if (weekly == null)
             {
@@ -872,6 +906,7 @@ sealed class MainForm : Form
         {
             case "sessions": sessionsFolded = Settings.Save(Settings.FoldSessions, sessionsFolded ? 0 : 1, sessionsFolded ? 1 : 0) == 1; break;
             case "claude": claudeFolded = Settings.Save(Settings.FoldClaude, claudeFolded ? 0 : 1, claudeFolded ? 1 : 0) == 1; break;
+            case "gemini": geminiFolded = Settings.Save(Settings.FoldGemini, geminiFolded ? 0 : 1, geminiFolded ? 1 : 0) == 1; break;
             default: codexFolded = Settings.Save(Settings.FoldCodex, codexFolded ? 0 : 1, codexFolded ? 1 : 0) == 1; break;
         }
         UpdateSpin();
@@ -895,8 +930,9 @@ sealed class MainForm : Form
 
         DrawText(g, T("{0}% 남음", leftPercent), fontPercent!, new Rectangle(percentX, y, percentWidth, height), tint,
                               TextFlags | TextFormatFlags.Right);
-        var reset = Fmt.ResetText(window.ResetsAt, now);
-        if (reset.Length > 0 && reset != T("초기화됨")) reset = "↺ " + reset;
+        // 아직 안 쓴 창(초기화 시각 없음·사용 0%, 예: Gemini 의 Claude·GPT)은 「–」 — 맥판과 같다
+        var reset = window.ResetsAt == null && window.UsedPercent == 0 ? "–" : Fmt.ResetText(window.ResetsAt, now);
+        if (reset.Length > 0 && reset != "–" && reset != T("초기화됨")) reset = "↺ " + reset;
         DrawText(g, reset, fontSmall!, new Rectangle(resetX, y, resetWidth, height), Palette.Secondary,
                               TextFlags | TextFormatFlags.Right);
     }
@@ -987,7 +1023,12 @@ sealed class MainForm : Form
     /// 「칸 순서」대로 회사마다 색 점 하나와 원들(5시간·주간·모델별)
     List<TaskbarGauge.Group> GaugeGroups() => Panes.Select(pane =>
     {
-        var (name, snap, dot) = pane == Pane.Codex ? ("ChatGPT", codexSnap, Palette.ChatGPT) : ("Claude", claudeSnap, Palette.Claude);
+        var (name, snap, dot) = pane switch
+        {
+            Pane.Codex => ("ChatGPT", codexSnap, Palette.ChatGPT),
+            Pane.Gemini => ("Gemini", geminiSnap, Palette.Gemini),
+            _ => ("Claude", claudeSnap, Palette.Claude),
+        };
         var rings = snap.VisibleWindows(showModels).Select(w => new TaskbarGauge.Ring(
             $"{name} · " + T("{0} {1}% 남음 · 초기화 {2}", w.Label, w.LeftPercent(now), w.ResetsAt is { } r ? Fmt.FullTime(r) : "-"),
             w.LeftPercent(now))).ToList();
@@ -1224,6 +1265,7 @@ sealed class MainForm : Form
         {
             if (pane == Pane.Claude && showClaude) menu.Items.Add(Summary("Claude", claudeSnap));
             if (pane == Pane.Codex && showCodex) menu.Items.Add(Summary("ChatGPT", codexSnap));
+            if (pane == Pane.Gemini && showGemini) menu.Items.Add(Summary("Gemini", geminiSnap));
         }
         var details = Group(T("자세히"));
         foreach (var line in DetailLines()) details.DropDownItems.Add(new ToolStripMenuItem(line) { Enabled = false });
@@ -1248,14 +1290,19 @@ sealed class MainForm : Form
     ToolStripMenuItem ViewMenu()
     {
         var root = Group(T("보기"));
-        // 혼자 켜져 있는 Claude·ChatGPT 는 끌 수 없다(흐리게) — 맥판과 같다
+        // 혼자 켜져 있는 회사 칸은 끌 수 없다(흐리게) — 맥판과 같다
         root.DropDownItems.Add(new ToolStripMenuItem(T("세션"), null, (_, _) => ToggleSessionDisplay()) { Checked = showSessions });
-        root.DropDownItems.Add(new ToolStripMenuItem("Claude", null, (_, _) => SetShown(!showClaude, showCodex)) { Checked = showClaude, Enabled = showCodex });
-        root.DropDownItems.Add(new ToolStripMenuItem("ChatGPT", null, (_, _) => SetShown(showClaude, !showCodex)) { Checked = showCodex, Enabled = showClaude });
+        root.DropDownItems.Add(new ToolStripMenuItem("Claude", null, (_, _) => SetShown(!showClaude, showCodex, showGemini))
+            { Checked = showClaude, Enabled = showCodex || showGemini });
+        root.DropDownItems.Add(new ToolStripMenuItem("ChatGPT", null, (_, _) => SetShown(showClaude, !showCodex, showGemini))
+            { Checked = showCodex, Enabled = showClaude || showGemini });
+        root.DropDownItems.Add(new ToolStripMenuItem("Gemini", null, (_, _) => SetShown(showClaude, showCodex, !showGemini))
+            { Checked = showGemini, Enabled = showClaude || showCodex });
         root.DropDownItems.Add(new ToolStripMenuItem(T("모델별 한도 (Fable 등)"), null, (_, _) => ToggleModelDisplay()) { Checked = showModels });
         root.DropDownItems.Add(new ToolStripSeparator());
         root.DropDownItems.Add(OrderMenu());
-        bool anyFolded = sessionsFolded || claudeFolded || codexFolded, allFolded = sessionsFolded && claudeFolded && codexFolded;
+        bool anyFolded = sessionsFolded || claudeFolded || codexFolded || geminiFolded,
+             allFolded = sessionsFolded && claudeFolded && codexFolded && geminiFolded;
         root.DropDownItems.Add(new ToolStripMenuItem(T("모두 펼치기"), null, (_, _) => FoldAll(false)) { Enabled = anyFolded });
         root.DropDownItems.Add(new ToolStripMenuItem(T("모두 접기"), null, (_, _) => FoldAll(true)) { Enabled = !allFolded });
         return root;
@@ -1274,7 +1321,7 @@ sealed class MainForm : Form
             {
                 var next = order.ToArray();
                 (next[index - 1], next[index]) = (next[index], next[index - 1]);
-                if (Settings.Orders.FirstOrDefault(o => o.SequenceEqual(next)) is { } choice) ChooseOrder(choice);
+                ChooseOrder(next);
             }) { Enabled = index > 0 });
         }
         return root;
@@ -1286,6 +1333,7 @@ sealed class MainForm : Form
         sessionsFolded = Settings.Save(Settings.FoldSessions, value, sessionsFolded ? 1 : 0) == 1;
         claudeFolded = Settings.Save(Settings.FoldClaude, value, claudeFolded ? 1 : 0) == 1;
         codexFolded = Settings.Save(Settings.FoldCodex, value, codexFolded ? 1 : 0) == 1;
+        geminiFolded = Settings.Save(Settings.FoldGemini, value, geminiFolded ? 1 : 0) == 1;
         UpdateSpin();
         FitSize();
         Redraw(gauge: false);
@@ -1474,6 +1522,12 @@ sealed class MainForm : Form
                     yield return T("Codex 서버 확인 {0}", codex.ServerCheckedAt is { } c ? Fmt.Clock(c) : T("전"))
                                  + (codex.ServerError is { } error ? " — " + error : "");
                     break;
+                case Pane.Gemini when showGemini:
+                    foreach (var line in Values(T("Gemini (Antigravity 한도)"), geminiSnap)) yield return line;
+                    var geminiError = GeminiQuota.BlockedReason() ?? GeminiQuota.LastError;
+                    yield return T("Antigravity /quota 확인 {0}", GeminiQuota.LastCheckedAt is { } q ? Fmt.Clock(q) : T("전"))
+                                 + (geminiError != null ? " — " + geminiError : "");
+                    break;
             }
         }
     }
@@ -1489,6 +1543,9 @@ static class Palette
     public static readonly Color Divider = Color.FromArgb(0x2E, 0x2E, 0x31);
     public static readonly Color Claude = Color.FromArgb(0xD9, 0x77, 0x57);
     public static readonly Color ChatGPT = Color.FromArgb(0x10, 0xA3, 0x7F);
+    /// 세션 「작업 중」 파랑과 헷갈리지 않는 보라빛 파랑(맥판 geminiTint 와 같다)
+    public static readonly Color Gemini = Color.FromArgb(0x7B, 0x6F, 0xE6);
+    public static Color Of(Pane pane) => pane switch { Pane.Codex => ChatGPT, Pane.Gemini => Gemini, _ => Claude };
     // 세션 상태: 입력 필요 주황, 작업 중 파랑, 작업 완료 초록
     public static readonly Color Waiting = Color.FromArgb(0xFF, 0x9F, 0x0A);
     public static readonly Color Working = Color.FromArgb(0x0A, 0x84, 0xFF);

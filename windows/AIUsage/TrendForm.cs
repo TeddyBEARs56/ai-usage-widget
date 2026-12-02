@@ -17,11 +17,15 @@ sealed class TrendForm : Form
     readonly RadioButton week = new(), month = new();
     readonly FlowLayoutPanel buttons = new() { AutoSize = true, WrapContents = false };
     Dictionary<string,TrendResult> data = new();
-    Pane[] order = Settings.Order.Where(p => p != Pane.Sessions).ToArray();  // 세션 칸은 추이가 없다
+    Pane[] order;  // 켜 둔 회사 칸(세션 칸은 추이가 없다)
     long now;
 
-    public TrendForm()
+    /// 회사 카드가 셋이면 한 장만큼 더 높게(맥판 trendHeight 와 같다)
+    Size LogicalClient => new(630, (order.Length >= 3 ? 690 : 490) + TitleH);
+
+    public TrendForm(Pane[] panes)
     {
+        order = panes.Where(p => p != Pane.Sessions).ToArray();
         Text = T("사용 추이");
         FormBorderStyle = FormBorderStyle.None;
         MaximizeBox = false;
@@ -88,7 +92,7 @@ sealed class TrendForm : Form
 
     protected override void OnLoad(EventArgs e)
     {
-        ApplyDpi(DeviceDpi, new Size(630,490+TitleH));
+        ApplyDpi(DeviceDpi, LogicalClient);
         base.OnLoad(e);
     }
 
@@ -184,7 +188,7 @@ sealed class TrendForm : Form
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
-        ApplyDpi(e.DeviceDpiNew, new Size(630,490+TitleH));
+        ApplyDpi(e.DeviceDpiNew, LogicalClient);
     }
 
     void ApplyDpi(int dpi, Size logicalClient)
@@ -202,7 +206,9 @@ sealed class TrendForm : Form
 
     internal void SetData(Dictionary<string,TrendResult> values, long current, Pane[] panes)
     {
-        data = values; now = current; order = panes;
+        var resize = panes.Length != order.Length;
+        data = values; now = current; order = panes.Where(p => p != Pane.Sessions).ToArray();
+        if (resize && IsHandleCreated) ApplyDpi(DeviceDpi, LogicalClient);
         Text = T("사용 추이"); week.Text = T("이번 주"); month.Text = T("지난 4주");
         Invalidate();
     }
@@ -223,8 +229,8 @@ sealed class TrendForm : Form
         using var grid = new Pen(Color.FromArgb(62,62,66));
         foreach (var pane in order)
         {
-            if (pane == Pane.Sessions || !data.TryGetValue(pane == Pane.Codex ? "codex" : "claude",out var r)) continue;
-            var tint = pane == Pane.Codex ? Palette.ChatGPT : Palette.Claude;
+            if (pane == Pane.Sessions || !data.TryGetValue(Settings.Name(pane),out var r)) continue;
+            var tint = Palette.Of(pane);
             using var color = new SolidBrush(tint);
             g.DrawLine(grid,18,y-9,width-18,y-9);
             g.FillEllipse(color,19,y+6,8,8);

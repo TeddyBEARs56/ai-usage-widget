@@ -262,5 +262,20 @@
   "연결할까요?": { "en": "Connect now?", "ja": "接続しますか?", "zh-Hans": "要连接吗?" },
   "연결했습니다. Claude Code 에서 한 번 대화하면 Claude 값이 나타납니다.": { "en": "Connected. Claude values appear after one conversation in Claude Code.", "ja": "接続しました。Claude Code で一度会話すると Claude の値が表示されます。", "zh-Hans": "已连接。在 Claude Code 中对话一次后，将显示 Claude 数值。" },
   "연결하지 못했습니다: {0}": { "en": "Couldn't connect: {0}", "ja": "接続できませんでした: {0}", "zh-Hans": "无法连接: {0}" },
-  "받은 exe 의 버전({0})이 {1} 이 아닙니다": { "en": "The downloaded exe is version {0}, not {1}", "ja": "ダウンロードした exe のバージョン({0})が {1} ではありません", "zh-Hans": "下载的 exe 版本({0})不是 {1}" }
+  "받은 exe 의 버전({0})이 {1} 이 아닙니다": { "en": "The downloaded exe is version {0}, not {1}", "ja": "ダウンロードした exe のバージョン({0})が {1} ではありません", "zh-Hans": "下载的 exe 版本({0})不是 {1}" },
+
+  "/quota 가 모델을 불러 이 실행에서 중지했습니다. 중지 파일을 저장하지 못했습니다: {0}": { "en": "/quota called a model, so it is stopped for this run. Couldn't save the stop file: {0}", "ja": "/quota がモデルを呼び出したため、この実行では停止しました。停止ファイルを保存できませんでした: {0}", "zh-Hans": "/quota 调用了模型，本次运行已停止。无法保存停止文件: {0}" },
+  "/quota 가 모델을 불렀습니다 — 한도를 쓰지 않도록 멈춥니다": { "en": "/quota called a model — stopping so it doesn't use your limits", "ja": "/quota がモデルを呼び出しました — 上限を消費しないよう停止します", "zh-Hans": "/quota 调用了模型 — 为避免消耗限额而停止" },
+  "Antigravity /quota": { "en": "Antigravity /quota", "ja": "Antigravity /quota", "zh-Hans": "Antigravity /quota" },
+  "Antigravity /quota 확인 {0}": { "en": "Antigravity /quota checked {0}", "ja": "Antigravity /quota 確認 {0}", "zh-Hans": "Antigravity /quota 检查 {0}" },
+  "Antigravity /quota: {0}": { "en": "Antigravity /quota: {0}", "ja": "Antigravity /quota: {0}", "zh-Hans": "Antigravity /quota: {0}" },
+  "Antigravity CLI(agy)를 찾지 못했습니다": { "en": "Couldn't find the Antigravity CLI (agy)", "ja": "Antigravity CLI(agy)が見つかりません", "zh-Hans": "找不到 Antigravity CLI(agy)" },
+  "Antigravity 로그인이 필요합니다 — 터미널에서 agy 를 한 번 실행해 로그인하세요": { "en": "Antigravity sign-in needed — run agy once in a terminal and sign in", "ja": "Antigravity へのログインが必要です — ターミナルで agy を一度実行してログインしてください", "zh-Hans": "需要登录 Antigravity — 在终端运行一次 agy 并登录" },
+  "Antigravity 한도를 읽지 못했습니다(agy 업데이트로 바뀌었을 수 있음)": { "en": "Couldn't read Antigravity limits (an agy update may have changed them)", "ja": "Antigravity の上限を読み取れませんでした(agy の更新で変わった可能性があります)", "zh-Hans": "无法读取 Antigravity 限额(可能因 agy 更新而变化)" },
+  "Gemini (Antigravity 한도)": { "en": "Gemini (Antigravity limits)", "ja": "Gemini (Antigravity の上限)", "zh-Hans": "Gemini (Antigravity 限额)" },
+  "Gemini 한도를 읽는 중…": { "en": "Reading Gemini limits…", "ja": "Gemini の上限を読み込み中…", "zh-Hans": "正在读取 Gemini 限额…" },
+  "agy 가 응답하지 않습니다": { "en": "agy isn't responding", "ja": "agy が応答しません", "zh-Hans": "agy 没有响应" },
+  "agy 를 실행하지 못했습니다": { "en": "Couldn't run agy", "ja": "agy を実行できませんでした", "zh-Hans": "无法运行 agy" },
+  "agy 의 답을 읽지 못했습니다": { "en": "Couldn't read agy's response", "ja": "agy の応答を読み取れませんでした", "zh-Hans": "无法读取 agy 的响应" },
+  "꺼짐 — /quota 가 모델을 불러 멈췄습니다({0} 를 지우면 다시 켜짐)": { "en": "Off — /quota called a model, so it stopped (delete {0} to turn it back on)", "ja": "オフ — /quota がモデルを呼び出したため停止しました({0} を削除すると再開)", "zh-Hans": "已关闭 — /quota 调用了模型而停止(删除 {0} 即可重新开启)" }
 }

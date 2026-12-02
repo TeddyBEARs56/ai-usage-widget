@@ -153,10 +153,30 @@ static class Settings
     /// 창에 보일 칸(맥판 showClaude·showCodex) — 처음엔 켬, 둘 중 하나는 꼭 남는다
     public static readonly PetSetting ShowClaude = new("ShowClaude", 1, [0, 1]);
     public static readonly PetSetting ShowCodex = new("ShowCodex", 1, [0, 1]);
+    /// Gemini 칸(맥판 showGemini): 고른 적이 없으면(값 없음) agy 가 깔려 있고 로그인돼 있을 때만 보인다. 메뉴로 고르면 그 뒤로는 고른 대로
+    public static readonly PetSetting ShowGemini = new("ShowGemini", 0, [0, 1]);
     /// 떠 있는 창의 칸 접기(1 접음): 머리줄을 누르면 바뀐다
     public static readonly PetSetting FoldSessions = new("FoldSessions", 0, [0, 1]);
     public static readonly PetSetting FoldClaude = new("FoldClaude", 0, [0, 1]);
     public static readonly PetSetting FoldCodex = new("FoldCodex", 0, [0, 1]);
+    public static readonly PetSetting FoldGemini = new("FoldGemini", 0, [0, 1]);
+
+    /// 메뉴로 고른 적이 있는지(레지스트리에 값이 있는지)
+    public static bool Chosen(PetSetting setting)
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(Key);
+            return key?.GetValue(setting.Key) is int n && setting.Values.Contains(n);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    /// Gemini 칸을 보일지 — 고른 값, 없으면 agy 가 깔려 있고 로그인돼 있는지
+    public static bool ShowGeminiNow => Chosen(ShowGemini) ? Read(ShowGemini) == 1 : GeminiQuota.FindAgy() != null && GeminiQuota.LoggedIn();
 
     public static bool TryRead(PetSetting setting, out int value)
     {
@@ -251,23 +271,19 @@ static class Settings
         }
     }
 
-    /// 「칸 순서」 메뉴에 나오는 순서 전부(3칸이면 6가지). 맨 앞이 기본 — 맥판 Pane.orders 와 같다
-    public static readonly Pane[][] Orders =
-    [
-        [Pane.Sessions, Pane.Claude, Pane.Codex], [Pane.Sessions, Pane.Codex, Pane.Claude],
-        [Pane.Claude, Pane.Codex, Pane.Sessions], [Pane.Codex, Pane.Claude, Pane.Sessions],
-        [Pane.Claude, Pane.Sessions, Pane.Codex], [Pane.Codex, Pane.Sessions, Pane.Claude],
-    ];
+    /// 처음 칸 순서 — 맥판 Pane.standard 와 같다. 예전 판이 기억한 순서에 없는 칸(Gemini)은 맨 뒤에 붙는다
+    public static readonly Pane[] StandardOrder = [Pane.Sessions, Pane.Claude, Pane.Codex, Pane.Gemini];
 
     public static string Title(Pane pane) => pane switch
     {
         Pane.Sessions => T("세션"),
         Pane.Codex => "ChatGPT",
+        Pane.Gemini => "Gemini",
         _ => "Claude",
     };
 
-    /// 창 안 칸 순서(값 Order = "sessions,claude,codex", 맥판 paneOrder 와 같은 이름).
-    /// 1.4.1 까지는 세션 칸이 늘 맨 위였으므로, 저장된 순서에 세션이 없으면 맨 앞에 둔다. 모르는 값이면 기본 순서
+    /// 창 안 칸 순서(값 Order = "sessions,claude,codex,gemini", 맥판 paneOrder 와 같은 이름).
+    /// 1.4.1 까지는 세션 칸이 늘 맨 위였으므로, 저장된 순서에 세션이 없으면 맨 앞에 둔다. 없는 칸은 기본 순서대로 뒤에 붙인다
     public static Pane[] Order
     {
         get
@@ -281,11 +297,11 @@ static class Settings
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
             var result = new List<Pane>();
             foreach (var name in (saved ?? "").Split(','))
-                foreach (var pane in Orders[0])
+                foreach (var pane in StandardOrder)
                     if (Name(pane) == name.Trim() && !result.Contains(pane)) result.Add(pane);
             if (result.Count > 0 && !result.Contains(Pane.Sessions)) result.Insert(0, Pane.Sessions);
-            foreach (var pane in Orders[0]) if (!result.Contains(pane)) result.Add(pane);
-            return Orders.FirstOrDefault(o => o.SequenceEqual(result)) ?? Orders[0];
+            foreach (var pane in StandardOrder) if (!result.Contains(pane)) result.Add(pane);
+            return result.ToArray();
         }
         set
         {
@@ -294,10 +310,11 @@ static class Settings
         }
     }
 
-    static string Name(Pane pane) => pane switch { Pane.Sessions => "sessions", Pane.Codex => "codex", _ => "claude" };  // 맥판 paneOrder 와 같은 이름
+    /// 맥판 paneOrder 와 같은 이름. 기록·알림·추이의 회사 이름(claude·codex·gemini)과도 같다
+    public static string Name(Pane pane) => pane switch { Pane.Sessions => "sessions", Pane.Codex => "codex", Pane.Gemini => "gemini", _ => "claude" };
 }
 
-enum Pane { Sessions, Claude, Codex }
+enum Pane { Sessions, Claude, Codex, Gemini }
 
 /// Claude 값을 받으려면 Claude Code 상태 표시줄을 AIUsageStatus 로 걸어야 한다
 static class ClaudeLink
