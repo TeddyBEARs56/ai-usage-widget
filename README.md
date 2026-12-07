@@ -49,7 +49,7 @@ ChatGPT 대화(웹·앱) 자체의 한도는 밖에서 읽을 방법이 없어 C
     - **기록**: 값이 바뀌었거나 실패했을 때만 `~/.cache/ai-usage/claude-usage.log` 에 계기(시작·활동·5분·새로고침)와 함께 한 줄. 오른쪽 클릭 메뉴에 「Claude /usage 확인 <시각>」과 실패 이유, `AIUsageStatus.exe --print` 에 결과·걸린 시간·쓴 claude 경로가 나온다.
     - **끄기**: Windows 는 레지스트리 `HKCU\Software\AIUsage` 의 `ClaudeUsage`(DWORD)=0, 맥은 `defaults write com.local.ai-usage-pet claudeUsage -bool false`. 두 판 모두 환경 변수 `AIUSAGE_CLAUDE_USAGE=0` 도 된다.
     - 결과는 사람이 읽는 영어 문장(`Current session: 8% used · resets Nov 20, 3:10pm (Asia/Seoul)`)이라 Claude Code 업데이트로 바뀔 수 있다. 못 읽으면 「/usage 결과 형식을 읽지 못했습니다」로 알리고 나머지 두 출처만 쓴다.
-  - **Claude Code 상태 표시줄**: 상태 표시줄이 받는 `rate_limits` 를 세션마다 `~/.cache/ai-usage/claude/<세션>.json` 에 남기고(맥은 앱의 `--statusline` 또는 `statusline.sh` 에서 그 옵션을 호출하는 한 줄, Windows 는 `AIUsageStatus.exe`), 창은 가장 최근 창(초기화 시각이 가장 늦은 것)에서 가장 많이 쓴 값을 쓴다. 초기화 시각이 있다.
+  - **Claude Code 상태 표시줄**: 상태 표시줄이 받는 `rate_limits` 를 세션마다 `~/.cache/ai-usage/claude/<세션>.json` 에 남기고(맥은 앱의 `--statusline` 또는 `statusline.sh` 에서 그 옵션을 호출하는 한 줄, Windows 는 `AIUsageStatus.exe`), 창은 가장 최근 창(초기화 시각이 가장 늦은 것)에서 가장 많이 쓴 값을 쓴다. 초기화 시각이 있다. 다만 10분 안에 받은 `/usage` 값이 있으면, 같은 창에서 그보다 5포인트 넘게 높은 상태 표시줄 값은 낡은 값으로 빼고 쓴다(맥 2.0.1·Windows 1.5.1 부터). 한도가 예정보다 일찍 초기화돼도 서버가 주는 초기화 시각은 그대로라, 초기화 전 값이나 대화 없이 열린 세션이 다시 쓴 옛 값이 이겨 「1% 남음」에 멈추던 것을 막는다.
   - **Claude 데스크톱 앱 기록**: 데스크톱 앱이 사용량을 서버에서 받을 때마다 남기는 `plan-usage-history.json`(맥 `~/Library/Application Support/` 밑 `Claude-Data`·`Claude`·`Claude-3p` 와 그 하위 폴더, Windows 는 요즘 판(Microsoft Store 판 포함) `%LOCALAPPDATA%\Claude-Data\claude_<id>\`, 옛 판 `%APPDATA%\Claude\`). 데스크톱 앱을 쓰는 동안에만 쌓이고(4.5분에 한 번까지), 초기화 시각이 없다. 데스크톱 앱은 트레이(메뉴 막대) 아이콘을 오른쪽 클릭한 뒤 24시간 동안만 사용량을 계속 받고, 그 밖에는 앱을 켤 때 한 번만 받아 기록이 멈춘다 — 그럴 때 오른쪽 클릭 메뉴에 그렇게 알린다(맥은 1.8 부터). Claude Code 가 로그인한 조직(`~/.claude.json` 의 `oauthAccount.organizationUuid`)과 다른 계정의 기록은 쓰지 않는다. 상태 표시줄이 본 창이 그 기록 때도 열려 있었으면 그 초기화 시각을 이어 쓴다.
   - `/usage` 로 5분마다 묻기 때문에 claude.ai 웹·모바일에서 쓴 양도 5분 안에 반영된다(맥 1.7 이하는 Claude Code 도 데스크톱 앱도 한동안 안 쓰면 값이 멈춰 있었다).
   - 값이 하나도 없으면 Claude 칸에 이유를 쓴다: Claude Code 없음 / 상태 표시줄 연결 안 됨 / 연결이 끊김(앱을 옮김 등) / 상태 표시줄은 도는데 한도 값이 안 옴(구독 로그인이 아님 등) / 아직 대화 전. 상태 표시줄은 돌 때마다 `~/.cache/ai-usage/claude-statusline.json` 에 그 시각과 한도 값이 왔는지 남긴다.
@@ -76,7 +76,7 @@ ChatGPT 대화(웹·앱) 자체의 한도는 밖에서 읽을 방법이 없어 C
 
 Windows 1.4.0·맥 1.8 부터 「모델별 한도 보이기 (Fable 등)」는 처음에 켜져 있어 작은 창과 메뉴 상세에 모델별 주간 한도가 표시된다. 「모델별 한도도 알림」은 처음에 꺼져 있다. 「한도 알림」이 켜져 있으면 모델 줄을 숨긴 상태에서도 모델별 알림을 받을 수 있다. Gemini 의 「Claude·GPT 5시간」·「Claude·GPT 주간」도 모델별 줄이라 이 스위치를 따른다. 사용 추이와 35일 기록에는 전체 주간 한도만 들어간다.
 
-「사용 추이…」를 열면 현재 계정의 주간 한도를 볼 수 있다(켜 둔 회사마다 한 장 — Gemini 주간도 맥 2.0·Windows 1.5.0 부터, 카드가 셋이면 창이 한 장만큼 높아진다). 「이번 주」는 지금까지의 사용률과 예상 소진 시각을, 「지난 4주」는 하루에 쓴 비율을 보여 준다. 흐린 막대는 대략적인 값이며 ↺는 초기화된 날이다. 주간 기록은 `~/.cache/ai-usage/history.jsonl`에 35일간 보관한다. 창 크기는 두 판 모두 고정이고, Windows 판(1.4.2 부터)은 맥 판처럼 어두운 제목 줄과 둥근 모서리로 그린다.
+「사용 추이…」를 열면 현재 계정의 주간 한도를 볼 수 있다(켜 둔 회사마다 한 장 — Gemini 주간도 맥 2.0·Windows 1.5.0 부터, 카드가 셋이면 창이 한 장만큼 높아진다). 「이번 주」는 지금까지의 사용률과 예상 소진 시각을, 「지난 4주」는 하루에 쓴 비율을 보여 준다. 흐린 막대는 대략적인 값이며 ↺는 초기화된 날이다. 한도가 예정보다 일찍 초기화되면 `/usage` 값이 그때까지의 최고보다 10포인트 넘게 떨어진 때부터 이번 주를 다시 세고, 그날에 ↺를 붙인다(맥 2.0.1·Windows 1.5.1 부터). 주간 기록은 `~/.cache/ai-usage/history.jsonl`에 35일간 보관한다. 창 크기는 두 판 모두 고정이고, Windows 판(1.4.2 부터)은 맥 판처럼 어두운 제목 줄과 둥근 모서리로 그린다.
 
 ## 언어
 

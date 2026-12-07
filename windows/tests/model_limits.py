@@ -148,6 +148,28 @@ class ModelLimits(unittest.TestCase):
                          ["Claude Fable 한도가 초기화됐습니다"])
         self.assertEqual(self.alerts(now=reset + hour), [])
 
+    def test_early_reset_trusts_fresh_usage(self):
+        # 한도가 예정보다 일찍 초기화됐지만 서버가 주는 초기화 시각은 그대로다. 초기화 전 값(99%)과
+        # 대화 없이 열린 세션이 방금 다시 쓴 옛 값(98%)보다, 10분 안에 /usage 로 받은 값(2%)을 쓴다.
+        reset = start + 2 * 24 * hour
+        self.cache_file({"account": owner, "seven_day": limit(99, reset)}, at=start - hour, name="before.json")
+        self.cache_file({"account": owner, "seven_day": limit(2, reset - 60_000)}, at=start - 60_000)
+        self.cache_file({"account": owner, "seven_day": limit(98, reset)}, at=start - 10_000, name="stale.json")
+        self.assertEqual(self.alerts(models=False), [])
+        self.assertEqual(self.cli("--record-once"), 1)
+        self.assertEqual([(r["source"], r["used"]) for r in self.history()], [("claude-usage", 2)])
+        trend = self.cli("--trend-json")["claude"]
+        self.assertEqual(trend["week"]["used"], 2)
+        self.assertEqual([p["used"] for p in trend["week"]["points"]], [2])
+        self.assertTrue(any(d["reset"] for d in trend["days"]))
+
+    def test_old_usage_keeps_highest_session_value(self):
+        # /usage 값이 10분보다 오래됐으면 지금 규칙 그대로: 같은 창에서 가장 높은 세션 값
+        reset = start + 2 * 24 * hour
+        self.cache_file({"account": owner, "seven_day": limit(2, reset)}, at=start - 20 * 60_000)
+        self.cache_file({"account": owner, "seven_day": limit(98, reset)}, at=start - 10_000, name="session.json")
+        self.assertEqual([e["minutes"] for e in self.alerts(models=False)], [10080])
+
     def test_late_reset(self):
         self.cache_file({"account": owner, "models": {"Fable": limit(95, start + hour)}})
         self.assertEqual(len(self.alerts()), 1)

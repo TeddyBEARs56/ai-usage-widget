@@ -174,6 +174,9 @@ func planName(_ raw: String?) -> String? {
 
 /// 세션마다 마지막으로 받은 한도를 모아, 가장 최근 창(초기화 시각이 가장 늦은 것)에서 가장 많이 쓴 값을 쓴다.
 /// 같은 창 안에서 사용률은 줄지 않으므로, 오래 쉬던 세션이 옛 값을 다시 써도 표시가 뒤로 가지 않는다.
+/// 다만 한도가 예정보다 일찍 초기화되면 서버가 주는 초기화 시각은 그대로라, 초기화 전 값이 같은 창에 남아 이긴다
+/// (대화 없이 열려 있는 세션도 상태 표시줄을 다시 그릴 때 옛 값을 새로 쓴다). 그래서 서버에 직접 물은 `/usage` 값이
+/// 10분 안 것이면 그 값을 기준으로, 같은 창에서 그보다 5포인트 넘게 높은 세션 기록은 낡은 값으로 보고 뺀다.
 /// 지금 로그인한 계정 값만 쓴다: 기록에 적힌 계정(account)이 다르면 빼고, 계정이 안 적힌 옛 기록은 계정을 바꾼 뒤 쓰인 것만.
 final class ClaudeReader {
     private let dir = homeDir + "/.cache/ai-usage/claude"
@@ -181,6 +184,16 @@ final class ClaudeReader {
 
     /// 모델별 주간 한도의 열쇠 앞머리(「seven_day:Fable」) — Windows 판과 같다
     static let modelPrefix = "seven_day:"
+    /// 이만큼 안에 받은 /usage 값이면 세션 기록보다 믿는다(/usage 는 5분마다, 대화 뒤에는 1분 만에도 묻는다) — Windows 판과 같다
+    static let commandFresh: TimeInterval = 600
+    /// /usage 값보다 이만큼 넘게 높은 세션 기록은 낡은 값(/usage 뒤에 실제로 늘어난 몫은 이 안에 든다고 본다)
+    static let staleMargin = 5.0
+
+    /// 10분 안에 받은 /usage 값으로 볼 때 낡은 세션 기록인지(같은 창에서 그보다 5포인트 넘게 높음)
+    static func isStale(used: Double, reset: Double, command: (used: Double, reset: Double)?) -> Bool {
+        guard let command else { return false }
+        return abs(reset - command.reset) <= Double(resetTolerance)/1000 && used > command.used + staleMargin
+    }
 
     func read(now: Date) -> ProviderSnapshot {
         let fm = FileManager.default
@@ -214,11 +227,22 @@ final class ClaudeReader {
             if let account = entry.limits["account"] as? String { return account == me }  // 로그아웃이면 어느 계정 것도 아니다
             return !entry.command && !tagged && entry.mtime >= since  // /usage 기록은 계정이 꼭 적혀 있어야 한다
         }
+        // 기준으로 삼을 /usage 값(10분 안에 받은 것만): 창마다 사용률과 초기화 시각
+        var fresh: [String: (used: Double, reset: Double)] = [:]
+        if let command = entries.filter({ $0.command }).max(by: { $0.mtime < $1.mtime }),
+           now.timeIntervalSince(command.mtime) <= Self.commandFresh {
+            for key in ["five_hour", "seven_day"] {
+                guard let w = command.limits[key] as? [String: Any], let used = number(w["used_percentage"]),
+                      let reset = number(w["resets_at"]), reset > 0 else { continue }
+                fresh[key] = (used, reset)
+            }
+        }
 
         var sourceRows: [UsageEvent] = []
         for entry in entries {
             for (name, minutes) in [("five_hour", 300), ("seven_day", 10080)] {
                 guard let w = entry.limits[name] as? [String: Any], let used = number(w["used_percentage"]) else { continue }
+                if !entry.command, Self.isStale(used: used, reset: number(w["resets_at"]) ?? 0, command: fresh[name]) { continue }
                 let window = LimitWindow(id: name, minutes: minutes, usedPercent: used,
                                          resetsAt: number(w["resets_at"]).map(Date.init(timeIntervalSince1970:)))
                 sourceRows += UsageEvent.windows([window], at: entry.mtime, provider: "claude", id: me,
@@ -242,7 +266,9 @@ final class ClaudeReader {
         for (key, minutes) in [("five_hour", 300), ("seven_day", 10_080)] {
             let found = entries.compactMap { entry -> (used: Double, reset: Double)? in
                 guard let w = entry.limits[key] as? [String: Any], let used = number(w["used_percentage"]) else { return nil }
-                return (used, number(w["resets_at"]) ?? 0)
+                let reset = number(w["resets_at"]) ?? 0
+                if !entry.command, Self.isStale(used: used, reset: reset, command: fresh[key]) { return nil }
+                return (used, reset)
             }
             var used: Double?
             var reset: Double = 0
@@ -5063,6 +5089,35 @@ private struct Generations {
     }
 }
 
+/// 한도가 예정보다 일찍 초기화되면 서버가 주는 초기화 시각은 그대로라, 초기화 전·후 기록이 한 창(같은 묶음)에 섞인다.
+/// 서버에 직접 물은 /usage 기록을 기준으로 두 가지를 본다 — Windows 판과 같다.
+/// ① 10분 안의 /usage 값과 5포인트 넘게 다른 세션 기록은 낡은 값(대화 없이 열린 세션이 다시 쓴 옛 값)으로 뺀다.
+/// ② /usage 값이 그때까지의 최고보다 10포인트 넘게 낮으면 거기서 창이 새로 시작한 것으로 본다.
+private enum EarlyReset {
+    static let near: Int64 = 600_000
+    static let drop = 10.0
+
+    /// 한 묶음의 기록(시각 순)에서 낡은 세션 기록을 뺀다. Claude 가 아니거나 /usage 기록이 없으면 그대로
+    static func clean(_ events: [UsageEvent]) -> [UsageEvent] {
+        let usage = events.filter { $0.provider == "claude" && $0.source == ClaudeUsageCommand.historySource }
+        guard !usage.isEmpty else { return events }
+        return events.filter { e in
+            guard e.source == "claude-session" else { return true }
+            var lo = 0, hi = usage.count  // e 보다 늦지 않은 첫 /usage 기록
+            while lo < hi { let mid = (lo+hi)/2; if usage[mid].atMs < e.atMs { lo = mid+1 } else { hi = mid } }
+            let nearest = [lo-1, lo].filter { usage.indices.contains($0) }.map { usage[$0] }
+                .min { abs($0.atMs-e.atMs) < abs($1.atMs-e.atMs) }
+            guard let u = nearest, abs(u.atMs-e.atMs) <= near else { return true }
+            return abs(e.used-u.used) <= ClaudeReader.staleMargin
+        }
+    }
+
+    /// 이 기록에서 창이 새로 시작했는지(high = 그때까지의 최고)
+    static func restarts(_ e: UsageEvent, high: Double) -> Bool {
+        e.provider == "claude" && e.source == ClaudeUsageCommand.historySource && e.quality == "observed" && e.used <= high - drop
+    }
+}
+
 private struct TrendDay: Codable {
     var date: String
     var used: Double?
@@ -5101,7 +5156,7 @@ private struct TrendResult: Encodable {
         let dateFmt = DateFormatter()
         dateFmt.locale = Locale(identifier: "en_US_POSIX"); dateFmt.dateFormat = "yyyy-MM-dd"
         func day(_ ms: Int64) -> String { dateFmt.string(from: instant(ms)) }
-        let groups = Generations(rows).groups
+        let groups = Generations(rows).groups.mapValues(EarlyReset.clean)
         let first = rows.map(\.atMs).min().map(day)
         var days = (0..<28).map { i -> TrendDay in
             let d = dateFmt.string(from: calendar.date(byAdding: .day, value: i-27, to: instant(now))!)
@@ -5123,7 +5178,12 @@ private struct TrendResult: Encodable {
                 }
                 if let maxObserved = observed.max() { confirmed[d] = max(confirmed[d] ?? 0, maxObserved) }
             }
-            for (i, row) in events.enumerated() where row.used > high {
+            for (i, row) in events.enumerated() {
+                if EarlyReset.restarts(row, high: high) {  // 예정보다 일찍 초기화: 그날을 초기화한 날로 적고 0부터 다시 센다
+                    high = 0
+                    if let idx = indices[day(row.atMs)] { days[idx].reset = true }
+                }
+                guard row.used > high else { continue }
                 if let idx = indices[day(row.atMs)] {
                     days[idx].used = (days[idx].used ?? 0) + (row.used-high)
                     if rough.contains(i) { days[idx].rough = true }
@@ -5149,12 +5209,14 @@ private struct TrendResult: Encodable {
            let r = b.end, r > now, r-weekMs <= now {
             let s = r-weekMs
             var points: [TrendPoint] = []
+            var base = s  // 이 창에서 세기 시작한 때(일찍 초기화되면 그때)
             for e in groups[b.key]! where e.atMs >= s {
+                if let high = points.last?.used, EarlyReset.restarts(e, high: high) { points = []; base = e.atMs }
                 if points.isEmpty || e.used > points.last!.used { points.append(TrendPoint(atMs: e.atMs, used: e.used)) }
             }
             if let u = points.last?.used {
-                let projected = now > s ? u * Double(weekMs) / Double(now-s) : nil
-                let end = (projected ?? 0) > 100 ? s + Int64(Double(now-s)*100/u) : r
+                let projected = now > base ? u * Double(r-base) / Double(now-base) : nil
+                let end = (projected ?? 0) > 100 ? base + Int64(Double(now-base)*100/u) : r
                 week = TrendWeek(startMs: s, resetMs: r, used: u, points: points,
                                  endMs: projected == nil ? nil : end, endUsed: projected.map { min(100,$0) })
                 return

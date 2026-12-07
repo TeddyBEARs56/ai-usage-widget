@@ -333,11 +333,23 @@ public static class Fmt
 
 /// 세션마다 마지막으로 받은 한도를 모아, 가장 최근 창(초기화 시각이 가장 늦은 것)에서 가장 많이 쓴 값을 쓴다.
 /// 같은 창 안에서 사용률은 줄지 않으므로, 오래 쉬던 세션이 옛 값을 다시 써도 표시가 뒤로 가지 않는다.
+/// 다만 한도가 예정보다 일찍 초기화되면 서버가 주는 초기화 시각은 그대로라, 초기화 전 값이 같은 창에 남아 이긴다
+/// (대화 없이 열려 있는 세션도 상태 표시줄을 다시 그릴 때 옛 값을 새로 쓴다). 그래서 서버에 직접 물은 `/usage` 값이
+/// 10분 안 것이면 그 값을 기준으로, 같은 창에서 그보다 5포인트 넘게 높은 세션 기록은 낡은 값으로 보고 뺀다(맥 판과 같다).
 /// 지금 로그인한 계정 값만 쓴다: 기록에 적힌 계정(account)이 다르면 빼고, 계정이 안 적힌 옛 기록은 계정을 바꾼 뒤 쓰인 것만(맥 판과 같다).
 /// `claude /usage` 로 받은 값(ClaudeUsageCommand)도 같은 폴더에 같은 모양으로 남아 함께 합쳐진다.
 public sealed class ClaudeReader
 {
     readonly Dictionary<string, (DateTime Mtime, Dictionary<string, (double Used, double Reset)> Limits, string? Account, bool Command)> cache = new();
+
+    /// 이만큼 안에 받은 /usage 값이면 세션 기록보다 믿는다(/usage 는 5분마다, 대화 뒤에는 1분 만에도 묻는다)
+    internal static readonly TimeSpan CommandFresh = TimeSpan.FromMinutes(10);
+    /// /usage 값보다 이만큼 넘게 높은 세션 기록은 낡은 값(/usage 뒤에 실제로 늘어난 몫은 이 안에 든다고 본다)
+    internal const double StaleMargin = 5;
+
+    /// 10분 안에 받은 /usage 값으로 볼 때 낡은 세션 기록인지(같은 창에서 그보다 5포인트 넘게 높음)
+    internal static bool IsStale(double used, double reset, (double Used, double Reset)? command) =>
+        command is { } c && Math.Abs(reset - c.Reset) <= Generations.Tolerance / 1000.0 && used > c.Used + StaleMargin;
 
     public ProviderSnapshot Read(DateTimeOffset now)
     {
@@ -385,6 +397,16 @@ public sealed class ClaudeReader
         entries = entries.Where(e => e.Account is { } account
             ? account == me  // 로그아웃이면 어느 계정 것도 아니다
             : !e.Command && !tagged && new DateTimeOffset(e.Mtime, TimeSpan.Zero) >= since).ToList();
+        // 기준으로 삼을 /usage 값(10분 안에 받은 것만): 창마다 사용률과 초기화 시각
+        var fresh = new Dictionary<string, (double Used, double Reset)>();
+        if (entries.Where(e => e.Command).OrderByDescending(e => e.Mtime).FirstOrDefault() is { Limits: { } freshLimits } freshCommand &&
+            now - new DateTimeOffset(freshCommand.Mtime, TimeSpan.Zero) <= CommandFresh)
+        {
+            foreach (var key in new[] { "five_hour", "seven_day" })
+                if (freshLimits.TryGetValue(key, out var value) && value.Reset > 0) fresh[key] = value;
+        }
+        bool Stale((DateTime Mtime, Dictionary<string, (double Used, double Reset)> Limits, string? Account, bool Command) entry, string key) =>
+            !entry.Command && fresh.TryGetValue(key, out var command) && IsStale(entry.Limits[key].Used, entry.Limits[key].Reset, command);
 
         // Claude Code 를 안 쓰는 동안에는 데스크톱 앱 기록이 더 새것일 수 있다(같은 계정일 때만)
         DateTimeOffset? statusAt = entries.Count > 0 ? new DateTimeOffset(entries.Max(e => e.Mtime), TimeSpan.Zero) : null;
@@ -394,7 +416,7 @@ public sealed class ClaudeReader
         {
             foreach (var (key, minutes) in new[] { ("five_hour", 300), ("seven_day", 10080) })
             {
-                if (!entry.Limits.TryGetValue(key, out var value)) continue;
+                if (!entry.Limits.TryGetValue(key, out var value) || Stale(entry, key)) continue;
                 var w = new LimitWindow(key,minutes,value.Used,J.Epoch(value.Reset));
                 snap.Observations.AddRange(UsageEvent.From([w], new DateTimeOffset(entry.Mtime), "claude", me,
                     entry.Command ? ClaudeUsageCommand.HistorySource : "claude-session"));
@@ -411,7 +433,7 @@ public sealed class ClaudeReader
         bool usedStatus = false, usedDesktop = false;
         foreach (var (key, minutes) in new[] { ("five_hour", 300), ("seven_day", 10_080) })
         {
-            var found = entries.Where(e => e.Limits.ContainsKey(key)).Select(e => e.Limits[key]).ToList();
+            var found = entries.Where(e => e.Limits.ContainsKey(key) && !Stale(e, key)).Select(e => e.Limits[key]).ToList();
             double? used = null;
             double reset = 0;
             if (found.Count > 0)
@@ -2207,6 +2229,37 @@ internal static class Generations
     }
 }
 
+/// 한도가 예정보다 일찍 초기화되면 서버가 주는 초기화 시각은 그대로라, 초기화 전·후 기록이 한 창(같은 묶음)에 섞인다.
+/// 서버에 직접 물은 /usage 기록을 기준으로 두 가지를 본다(맥 판과 같다).
+/// ① 10분 안의 /usage 값과 5포인트 넘게 다른 세션 기록은 낡은 값(대화 없이 열린 세션이 다시 쓴 옛 값)으로 뺀다.
+/// ② /usage 값이 그때까지의 최고보다 10포인트 넘게 낮으면 거기서 창이 새로 시작한 것으로 본다.
+internal static class EarlyReset
+{
+    internal const long Near = 600_000;
+    internal const double Drop = 10;
+
+    /// 한 묶음의 기록(시각 순)에서 낡은 세션 기록을 뺀다. Claude 가 아니거나 /usage 기록이 없으면 그대로
+    internal static List<UsageEvent> Clean(List<UsageEvent> events)
+    {
+        var usage = events.Where(e => e.Provider == "claude" && e.Source == ClaudeUsageCommand.HistorySource).ToList();
+        if (usage.Count == 0) return events;
+        var times = usage.Select(u => u.AtMs).ToList();
+        return events.Where(e =>
+        {
+            if (e.Source != "claude-session") return true;
+            var i = times.BinarySearch(e.AtMs);
+            if (i < 0) i = ~i;  // e 보다 늦지 않은 첫 /usage 기록
+            var nearest = new[] { i-1, i }.Where(j => j >= 0 && j < usage.Count).Select(j => usage[j])
+                .OrderBy(u => Math.Abs(u.AtMs-e.AtMs)).First();
+            return Math.Abs(nearest.AtMs-e.AtMs) > Near || Math.Abs(e.Used-nearest.Used) <= ClaudeReader.StaleMargin;
+        }).ToList();
+    }
+
+    /// 이 기록에서 창이 새로 시작했는지(high = 그때까지의 최고)
+    internal static bool Restarts(UsageEvent e, double high) =>
+        e.Provider == "claude" && e.Source == ClaudeUsageCommand.HistorySource && e.Quality == "observed" && e.Used <= high - Drop;
+}
+
 internal sealed record TrendDay(string Date, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] double? Used, bool Rough = false, bool Reset = false);
 internal sealed record TrendPoint(long AtMs, double Used);
 internal sealed record TrendWeek(long StartMs, long ResetMs, double Used, List<TrendPoint> Points, long? EndMs, double? EndUsed);
@@ -2222,7 +2275,7 @@ internal sealed record TrendResult([property: JsonIgnore(Condition = JsonIgnoreC
     {
         static DateTime Local(long t) => DateTimeOffset.FromUnixTimeMilliseconds(t).LocalDateTime.Date;
         static string Day(DateTime date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var groups = Generations.Group(rows);
+        var groups = Generations.Group(rows).ToDictionary(kv => kv.Key, kv => EarlyReset.Clean(kv.Value));
         var first = rows.Count == 0 ? DateTime.MaxValue : Local(rows.Min(r => r.AtMs));
         var days = Enumerable.Range(-27,28).Select(i => Local(now).AddDays(i)).Select(d => new TrendDay(Day(d), d >= first ? 0 : null)).ToList();
         var indices = days.Select((d,i) => (d.Date,i)).ToDictionary(t => t.Date,t => t.i);
@@ -2242,8 +2295,14 @@ internal sealed record TrendResult([property: JsonIgnore(Condition = JsonIgnoreC
                 if (observed.Count > 0) confirmed[d] = Math.Max(confirmed.GetValueOrDefault(d),observed.Max());
             }
             double high = 0;
-            foreach (var e in events.Where(e => e.Used > high))
+            foreach (var e in events)
             {
+                if (EarlyReset.Restarts(e, high))  // 예정보다 일찍 초기화: 그날을 초기화한 날로 적고 0부터 다시 센다
+                {
+                    high = 0;
+                    if (indices.TryGetValue(Day(Local(e.AtMs)), out var at)) days[at] = days[at] with { Reset = true };
+                }
+                if (e.Used <= high) continue;
                 if (indices.TryGetValue(Day(Local(e.AtMs)), out var idx))
                 {
                     var d = days[idx];
@@ -2269,13 +2328,17 @@ internal sealed record TrendResult([property: JsonIgnore(Condition = JsonIgnoreC
         {
             var start = r-UsageHistory.Week;
             var points = new List<TrendPoint>();
+            var origin = start;  // 이 창에서 세기 시작한 때(일찍 초기화되면 그때)
             foreach (var e in groups[b.Key].Where(e => e.AtMs >= start))
+            {
+                if (points.Count > 0 && EarlyReset.Restarts(e, points[^1].Used)) { points.Clear(); origin = e.AtMs; }
                 if (points.Count == 0 || e.Used > points[^1].Used) points.Add(new(e.AtMs,e.Used));
+            }
             if (points.Count > 0)
             {
                 var used = points[^1].Used;
-                double? projected = now > start ? used*UsageHistory.Week/(now-start) : null;
-                long? end = projected is null ? null : projected > 100 ? start+(long)((double)(now-start)*100/used) : r;
+                double? projected = now > origin ? used*(r-origin)/(now-origin) : null;
+                long? end = projected is null ? null : projected > 100 ? origin+(long)((double)(now-origin)*100/used) : r;
                 week = new(start,r,used,points,end,projected is { } v ? Math.Min(100,v) : null);
             }
         }
