@@ -28,7 +28,7 @@ if (args.Contains("--trend-json") || args.Contains("--test-alerts") || args.Cont
 
 if (args.Contains("--sessions"))  // 세션 목록만(값은 묻지 않는다)
 {
-    Write(Report.DescribeSessions(new SessionReader().Read(DateTimeOffset.Now), DateTimeOffset.Now) + "\n");
+    Write(Report.DescribeSessions(new SessionReader().Read(DateTimeOffset.Now, wait: true), DateTimeOffset.Now) + "\n");
     return 0;
 }
 

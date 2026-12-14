@@ -50,19 +50,22 @@ Windows 에는 jq 가 없어서 상태 표시줄은 같이 들어 있는 작은 
 
 ## 세션
 
-떠 있는 창에 이 PC 에서 켜 둔 Claude Code·Codex 세션(채팅)을 한 줄씩 보여 준다(3초마다, 맥 판 [세션 목록](../mac/README.md#세션-목록)과 같은 규칙). 처음엔 맨 위, 「칸 순서」로 자리를 바꿀 수 있다(1.4.2 부터). 세션이 없거나 오른쪽 클릭 → 「세션 보이기」를 끄면 칸이 없어진다(`ShowSessions`=0). 이름 앞 점은 도구(주황 Claude, 초록 Codex).
+떠 있는 창에 이 PC 에서 켜 둔 Claude Code·Codex·Gemini(Antigravity, 1.5.2 부터) 세션(채팅)을 한 줄씩 보여 준다(3초마다, 맥 판 [세션 목록](../mac/README.md#세션-목록)과 같은 규칙). 처음엔 맨 위, 「칸 순서」로 자리를 바꿀 수 있다(1.4.2 부터). 세션이 없거나 오른쪽 클릭 → 「세션 보이기」를 끄면 칸이 없어진다(`ShowSessions`=0). 이름 앞 점은 도구(주황 Claude, 초록 Codex, 보라 Gemini).
 
 | 표시 | 뜻 | 어떻게 아나 |
 |---|---|---|
 | 주황 ! 입력 필요 | 권한 묻기 등에서 내 답을 기다림(Claude 만) | `~\.claude\sessions\<pid>.json` 의 `status: waiting` |
-| 파랑 ◌ 작업 중 N분 | 답을 만드는 중(고리가 돈다) | Claude `busy`·`shell`, Codex 기록 마지막이 `task_started` |
-| 초록 ✓ 작업 완료 N분 전 | 답을 마치고 다음 지시를 기다림 | Claude `idle`, Codex 기록 마지막이 `task_complete` 또는 `turn_aborted`(메뉴에 「(중단됨)」) |
+| 파랑 ◌ 작업 중 N분 | 답을 만드는 중(고리가 돈다) | Claude `busy`·`shell`, Codex 기록 마지막이 `task_started`, Gemini 대화 요약의 상태 2 |
+| 초록 ✓ 작업 완료 N분 전 | 답을 마치고 다음 지시를 기다림 | Claude `idle`, Codex 기록 마지막이 `task_complete` 또는 `turn_aborted`(메뉴에 「(중단됨)」), Gemini 대화 요약의 상태 1 |
 
 - 순서: 입력 필요 → 작업 중 → 작업 완료, 같은 상태는 최근에 바뀐 것부터. 8개가 넘으면 「외 N개」. 오른쪽 클릭 메뉴에 세션마다 상태와 폴더가 나온다.
 - Claude: 터미널 CLI 와 데스크톱 앱 Code 탭 세션 모두(`kind: interactive` 만 — 이 앱이 띄우는 `claude -p "/usage"` 는 빠진다). 이름은 직접 붙인 이름(데스크톱 앱 사이드바 제목·`/rename`), 없으면 Claude 가 붙인 제목, 그것도 없으면 폴더. pid 가 꺼졌거나 다른 프로세스가 다시 쓴 파일(`procStart` 로 가린다)은 건너뛴다. 세션을 닫을 때까지 보인다.
 - Codex: 맥 판은 그 기록 파일을 연 codex 프로세스로 도중에 꺼졌는지 보지만, Windows 는 다른 프로세스가 연 파일을 알기 어렵고 Codex 데스크톱 앱이 codex.exe 를 늘 띄워 두므로, 작업 중 표시가 남았는데 기록이 20분 넘게 안 바뀌었거나 codex 가 없으면 중단으로 본다. 이름은 Codex 데스크톱 앱이 붙인 대화 제목(`~.codexsession_index.jsonl` 의 `thread_name`), 없으면(CLI) 작업 폴더. 데스크톱 앱은 대화를 처음 만든 날짜 폴더(예: `sessions6`)에 계속 이어 쓰므로 날짜 폴더가 아니라 최근에 바뀐 기록을 본다. 끝난 작업은 30분 뒤 빠지고, Codex 가 스스로 띄운 하위 작업(검토 등)과 제목 없는 CLI 작업의 같은 폴더 앞 기록은 빠진다.
+- Gemini(1.5.2 부터): Antigravity(데스크톱 앱과 `agy` CLI)가 대화 목록을 남기는 요약 파일 `~\.gemini\antigravity\agyhub_summaries_proto.pb`·`~\.gemini\antigravity-cli\jetbox_summaries_proto.pb`(protobuf, 대화에 단계가 붙을 때마다 다시 쓰인다)에서 대화마다 상태(2 작업 중, 1 작업 완료)·제목·작업 폴더·마지막으로 바뀐 때·내가 마지막으로 말한 때를 읽는다. 「작업 중 N분」은 내가 마지막으로 말한 때부터 — 계획 승인처럼 말 없이 이어진 차례는 이 앱이 작업 중으로 바뀐 것을 본 때부터. 이름은 대화 제목(직접 고친 제목이 먼저, `agy` 는 첫 지시문의 첫 줄), 없으면 작업 폴더. 끝난 대화는 30분 뒤 빠지고, 보관함에 넣은 대화와 아직 아무것도 안 한 빈 대화는 보이지 않는다. 작업 중 표시가 남았는데 Antigravity(`agy` 대화는 `agy`)가 꺼졌거나 20분 넘게 조용하면 중단으로 본다(Codex 와 같다).
+  - **WSL**: Antigravity 데스크톱 앱이 WSL 에 붙어 있으면(`%APPDATA%\Antigravity\wsl_state.json` 의 `distro`) 대화가 그 배포판 안에 쌓이므로 `\\wsl.localhost\<배포판>\home\<사용자>\.gemini\antigravity`(와 `antigravity-cli`, `\root`)의 같은 파일도 읽는다. 꺼진 배포판을 깨우지 않게 Antigravity 가 켜져 있을 때만, WSL 이 멈춰도 창이 굳지 않게 뒤에서 읽는다(한 박자 — 3초 — 늦게 보일 수 있다). 폴더는 `\\wsl.localhost\<배포판>\…`(`/mnt/c/…` 는 `C:\…`)로 나온다. 데스크톱 앱 없이 WSL 터미널에서만 돌리는 `agy` 는 보이지 않는다.
+  - 권한 묻기처럼 내 답을 기다리는 때는 이 파일로 가릴 수 없어 「작업 중」으로 보인다. 공식 문서에 없는 형식이라 Antigravity 업데이트로 바뀔 수 있다(모르는 상태는 회색 「알 수 없음」).
 - 작업 표시줄 간단 모드에서는 게이지를 한 번 누르면 바로 위로 세션 패널이 올라온다. 바깥을 누르거나 Esc, 게이지를 다시 누르면 닫힌다. 입력이 필요한 세션이 있으면 게이지 맨 앞에 주황 「!」가 붙는다.
-- 세션 줄을 누르면(손가락 커서) 그 대화를 연다: Claude 데스크톱 앱 Code 탭 세션은 `claude://claude.ai/epitaxy/<hostSessionId>`, Codex 데스크톱 앱 대화는 `codex://threads/<대화 id>` 링크로 그 앱의 그 대화를, 터미널에서 연 세션은 그 프로세스를 띄운 터미널 창을 앞으로 가져온다(Windows Terminal 은 어느 탭인지까지는 못 고른다).
+- 세션 줄을 누르면(손가락 커서) 그 대화를 연다: Claude 데스크톱 앱 Code 탭 세션은 `claude://claude.ai/epitaxy/<hostSessionId>`, Codex 데스크톱 앱 대화는 `codex://threads/<대화 id>` 링크로 그 앱의 그 대화를, 터미널에서 연 세션은 그 프로세스를 띄운 터미널 창을 앞으로 가져온다(Windows Terminal 은 어느 탭인지까지는 못 고른다). Antigravity 는 대화를 여는 링크가 없어 Antigravity 창을 앞으로 가져온다(`agy` 대화는 `agy` 가 하나만 떠 있을 때 그 터미널).
 - claude.ai 웹·ChatGPT 앱 안의 대화는 이 PC 에 상태 파일이 없어 보이지 않는다. Claude 쪽 파일은 공식 문서에 없는 형식이라 Claude Code 업데이트로 바뀔 수 있다(모르는 값은 회색 「알 수 없음」).
 
 ## 맥판과 다른 점
@@ -86,7 +89,7 @@ Windows 에는 jq 가 없어서 상태 표시줄은 같이 들어 있는 작은 
 | 파일 | 내용 |
 |---|---|
 | `Shared/Usage.cs` | 값 읽기·상태 표시줄 처리(맥판과 같은 규칙, 맥에서도 돌려 볼 수 있음) |
-| `Shared/Sessions.cs` | 세션(Claude Code·Codex 채팅) 상태 읽기 |
+| `Shared/Sessions.cs` | 세션(Claude Code·Codex·Gemini 채팅) 상태 읽기 |
 | `AIUsage/` | 창 프로그램(WinForms). `MainForm.cs` 화면, `TaskbarGauge.cs` 작업 표시줄 간단 모드, `SessionPopup.cs` 세션 줄·패널, `Setup.cs` 설치·자동 실행·연결, `Updater.cs` 자동 업데이트 |
 | `AIUsageStatus/` | 상태 표시줄 콘솔 프로그램. 창 프로그램 안에 들어가 있다가 설치할 때 꺼내진다 |
 | `build.sh` | 맥에서 빌드 → `dist/AIUsage.exe` |

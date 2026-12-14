@@ -9,7 +9,8 @@
 //   Gemini  : Antigravity CLI `agy -p /quota --output-format json`(5분마다, 모델을 부르지 않는 명령) → ~/.cache/ai-usage/gemini.json
 //             (agy 가 없거나 로그인 전이면 묻지 않는다. 로그인 확인은 키체인 항목 gemini/antigravity 가 있는지만 본다)
 //   세션    : Claude Code 가 실행 중인 세션마다 남기는 ~/.claude/sessions/<pid>.json(+ 대화 기록 끝),
-//             Codex 의 ~/.codex/sessions rollout 기록 마지막 표시(+ 그 파일을 연 codex 프로세스가 있는지), 3초마다
+//             Codex 의 ~/.codex/sessions rollout 기록 마지막 표시(+ 그 파일을 연 codex 프로세스가 있는지),
+//             Antigravity(Gemini)의 대화 요약 ~/.gemini/antigravity{,-cli}/*_summaries_proto.pb 의 상태, 3초마다
 //
 // 실행 옵션: --print (값만 출력), --snapshot <png> (창 모양을 그림으로 저장), --connect (Claude Code 상태 표시줄에 연결),
 //           --statusline (Claude Code 상태 표시줄: 한도를 남기고 상태 표시줄 글자를 낸다),
@@ -1443,14 +1444,24 @@ enum GeminiQuota {
     }
 }
 
-// MARK: - 세션 (지금 켜 둔 Claude Code·Codex 작업이 작업 중인지, 내 입력을 기다리는지, 끝났는지) — Windows 판 Sessions.cs 와 같은 규칙
+// MARK: - 세션 (지금 켜 둔 Claude Code·Codex·Gemini(Antigravity) 작업이 작업 중인지, 내 입력을 기다리는지, 끝났는지) — Windows 판 Sessions.cs 와 같은 규칙
 
 /// 창에 놓는 순서도 이 순서: 입력 필요 → 작업 중 → 작업 완료 → 알 수 없음
 enum SessionState: Int {
     case waiting, working, done, unknown
 }
 
-enum SessionTool { case claude, codex }
+enum SessionTool {
+    case claude, codex, gemini
+
+    var title: String {
+        switch self {
+        case .claude: return "Claude"
+        case .codex: return "Codex"
+        case .gemini: return "Gemini"
+        }
+    }
+}
 
 struct AgentSession: Identifiable {
     let id: String
@@ -1471,6 +1482,11 @@ func sortSessions(_ list: [AgentSession]) -> [AgentSession] {
     list.sorted { a, b in
         a.state.rawValue != b.state.rawValue ? a.state.rawValue < b.state.rawValue : a.since > b.since
     }
+}
+
+/// 한 번만 읽고 끝나는 쪽(--print·--sessions·--snapshot)이 쓰는 세션 목록
+func readSessionsOnce(now: Date) -> [AgentSession] {
+    sortSessions(ClaudeSessionReader().read(now: now) + CodexSessionReader().read(now: now) + GeminiSessionReader().read(now: now))
 }
 
 /// 보일 줄: 8개까지, 넘으면 7줄과 「외 N개」
@@ -1906,8 +1922,259 @@ final class CodexSessionReader {
     }
 }
 
+/// Antigravity(구글의 데스크톱 앱과 agy CLI — Gemini 칸의 한도를 주는 그 프로그램)는 대화 목록을 자료 폴더의
+/// *_summaries_proto.pb(protobuf, 데스크톱 앱 agyhub_…·CLI jetbox_…)에 남기고, 대화에 단계가 붙을 때마다 다시 쓴다.
+/// 대화마다 상태(2=작업 중, 1=작업 완료)·제목·작업 폴더·마지막으로 바뀐 때·내가 마지막으로 말한 때가 있다.
+/// 자료 폴더: ~/.gemini/antigravity(데스크톱 앱)·~/.gemini/antigravity-cli(agy).
+/// 작업 중 표시가 남았는데 Antigravity 가 꺼졌거나 20분 넘게 조용하면 중단으로 본다. 끝난 대화는 30분 뒤 빠진다(Codex 와 같다).
+/// 권한 묻기처럼 내 답을 기다리는 때는 이 파일로 가릴 수 없어 「작업 중」으로 보인다. 공식 문서에 없는 형식이라 모르는 상태는 「알 수 없음」.
+/// Windows 판 GeminiSessionReader 와 같은 규칙(Windows 판은 앱이 WSL 에 붙어 있으면 그 배포판 안의 파일도 본다).
+final class GeminiSessionReader {
+    /// 요약 파일의 대화 하나. workspace 는 file:// 주소 그대로
+    struct Conversation {
+        let id: String
+        let title: String
+        let status: Int
+        let steps: Int
+        let modified: Date?
+        let promptAt: Date?
+        let workspace: String
+        let archived: Bool
+    }
+
+    static let silent: TimeInterval = 20 * 60
+    static let nameMax = 80
+
+    /// 요약 파일마다 지난번 읽은 것(그대로면 다시 읽지 않는다)
+    private var cache: [String: (stamp: Date, size: UInt64, list: [Conversation])] = [:]
+    /// 대화마다 지난번 본 것. since: 작업 중이면 시작한 때, 아니면 마지막으로 바뀐 때(= 그 차례가 끝난 때)
+    private var tracks: [String: (running: Bool, since: Date)] = [:]
+
+    func read(now: Date) -> [AgentSession] {
+        let root = homeDir + "/.gemini"
+        let fromApp = readDir(root + "/antigravity")
+        let fromCLI = readDir(root + "/antigravity-cli")
+        if fromApp.isEmpty && fromCLI.isEmpty { return [] }  // Antigravity 를 안 쓰는 맥
+        let processes = Self.running()
+        // 대화 id 마다 가장 최근 것(데스크톱 앱의 목록에는 agy 로 연 대화도 들어 있다)
+        var found: [String: (item: Conversation, alive: Bool, pid: pid_t?)] = [:]
+        func add(_ list: [Conversation], alive: Bool, pid: pid_t?) {
+            for item in list {
+                if let before = found[item.id], (before.item.modified ?? .distantPast) >= (item.modified ?? .distantPast) { continue }
+                found[item.id] = (item: item, alive: alive, pid: pid)
+            }
+        }
+        add(fromApp, alive: !processes.app.isEmpty, pid: processes.app.first)
+        // agy 가 여럿이면 어느 터미널의 것인지 모른다
+        add(fromCLI, alive: !processes.cli.isEmpty, pid: processes.cli.count == 1 ? processes.cli.first : nil)
+
+        var result: [AgentSession] = []
+        tracks = tracks.filter { found[$0.key] != nil }
+        for entry in found.values {
+            let item = entry.item
+            guard !item.archived, let modified = item.modified else { continue }
+            // 작업을 시작한 때: 요약에는 「내가 마지막으로 말한 때」뿐인데, 계획 승인처럼 말 없이 이어지는 차례에서는 그게 옛 차례의 것이다.
+            // 그래서 이 앱이 보는 동안 작업 중으로 바뀌었으면, 앞 차례가 끝난 뒤에 한 말이 있을 때만 그때부터, 없으면 지금부터 센다
+            let running = item.status == 2
+            var started = modified
+            if running {
+                if let before = tracks[item.id] {
+                    if before.running {
+                        started = before.since
+                    } else if let prompt = item.promptAt, prompt > before.since {
+                        started = prompt
+                    } else {
+                        started = now
+                    }
+                } else {
+                    started = item.promptAt ?? modified  // 앱을 막 켰을 때
+                }
+            }
+            tracks[item.id] = (running: running, since: started)
+            let state: SessionState
+            var since = modified
+            var aborted = false
+            switch item.status {
+            case 2 where entry.alive && now.timeIntervalSince(max(modified, started)) < Self.silent:
+                state = .working
+                since = started
+            case 2:
+                state = .done
+                aborted = true
+            case 1 where item.steps > 0:
+                state = .done
+            case 1:
+                continue  // 아직 아무것도 안 한 빈 대화
+            default:
+                state = .unknown
+            }
+            if state != .working && now.timeIntervalSince(since) > CodexSessionReader.keepFinished { continue }
+            let cwd = Self.workspacePath(item.workspace)
+            result.append(AgentSession(id: "gemini:" + item.id, tool: .gemini, name: Self.name(item.title, cwd: cwd), cwd: cwd,
+                                       state: state, since: since, aborted: aborted, titled: true, pid: entry.pid))
+        }
+        return result
+    }
+
+    /// 보일 이름: 대화 제목(Antigravity 가 붙였거나 직접 고친 것 — agy 는 첫 지시문 그대로라 첫 줄만, 길면 줄인다) → 작업 폴더
+    static func name(_ title: String, cwd: String) -> String {
+        var line = (title.components(separatedBy: .newlines).first ?? "").trimmingCharacters(in: .whitespaces)
+        if line.count > nameMax { line = String(line.prefix(nameMax - 1)).trimmingCharacters(in: .whitespaces) + "…" }
+        if !line.isEmpty { return line }
+        let folder = folderName(cwd)
+        return folder.isEmpty ? "Gemini" : folder
+    }
+
+    /// file:///Users/… → /Users/…
+    static func workspacePath(_ uri: String) -> String {
+        guard let url = URL(string: uri), url.isFileURL else { return "" }
+        return url.path
+    }
+
+    /// 켜져 있는 Antigravity 앱의 프로세스들(앱 자신이 맨 앞)과 agy 프로세스들
+    static func running() -> (app: [pid_t], cli: [pid_t]) {
+        var app: [pid_t] = []
+        var cli: [pid_t] = []
+        let count = proc_listallpids(nil, 0)
+        guard count > 0 else { return (app, cli) }
+        var pids = [pid_t](repeating: 0, count: Int(count) + 64)
+        let filled = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
+        for pid in pids.prefix(Int(max(0, filled))) where pid > 0 {
+            guard let exe = executablePath(pid) else { continue }
+            if exe.contains("/Antigravity.app/") {
+                if exe.contains("/Antigravity.app/Contents/MacOS/") { app.insert(pid, at: 0) } else { app.append(pid) }
+            } else if (exe as NSString).lastPathComponent.lowercased().hasPrefix("agy") {
+                cli.append(pid)
+            }
+        }
+        return (app, cli)
+    }
+
+    /// 그 자료 폴더의 요약 파일들에 있는 대화. 쓰는 도중이라 못 읽은 파일은 지난번 값을 쓴다
+    private func readDir(_ dir: String) -> [Conversation] {
+        let fm = FileManager.default
+        let files = ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).filter { $0.hasSuffix("_summaries_proto.pb") }.map { dir + "/" + $0 }
+        for gone in Array(cache.keys) where (gone as NSString).deletingLastPathComponent == dir && !files.contains(gone) { cache[gone] = nil }
+        var result: [Conversation] = []
+        for path in files {
+            guard let attributes = try? fm.attributesOfItem(atPath: path),
+                  let stamp = attributes[.modificationDate] as? Date,
+                  let size = (attributes[.size] as? NSNumber)?.uint64Value else {
+                if let kept = cache[path] { result += kept.list }
+                continue
+            }
+            if let cached = cache[path], cached.stamp == stamp, cached.size == size {
+                result += cached.list
+            } else if let data = fm.contents(atPath: path), let list = Self.parse(data) {
+                cache[path] = (stamp: stamp, size: size, list: list)
+                result += list
+            } else if let kept = cache[path] {
+                result += kept.list
+            }
+        }
+        return result
+    }
+
+    /// 요약 파일 → 대화들. protobuf 가 아니면(쓰는 도중 등) nil
+    ///   맨 위: 1 = { 1: 대화 id, 2: 요약 }
+    ///   요약: 1 제목, 2 단계 수, 3 마지막으로 바뀐 때, 5 상태, 9 작업 폴더{1: file:// 주소}, 10 내가 마지막으로 말한 때,
+    ///         15 내가 붙인 것{1: 제목, 4: 보관함에 넣음}. 시각은 {1: 초, 2: 나노초}
+    static func parse(_ data: Data) -> [Conversation]? {
+        guard let top = Proto.read(data) else { return nil }
+        var list: [Conversation] = []
+        for entry in top where entry.number == 1 {
+            guard let body = entry.bytes, let pair = Proto.read(body), let id = Proto.text(pair, 1),
+                  id.range(of: "^[0-9a-fA-F-]{8,64}$", options: .regularExpression) != nil,
+                  let summary = Proto.message(pair, 2) else { continue }
+            let mine = Proto.message(summary, 15)
+            let renamed = mine.flatMap { Proto.text($0, 1) } ?? ""
+            let title = renamed.isEmpty ? (Proto.text(summary, 1) ?? "") : renamed
+            let workspace = Proto.message(summary, 9).flatMap { Proto.text($0, 1) } ?? ""
+            let archived = mine.flatMap { Proto.number($0, 4) } == 1
+            list.append(Conversation(id: id, title: title,
+                                     status: Int(min(Proto.number(summary, 5) ?? 0, UInt64(Int32.max))),
+                                     steps: Int(min(Proto.number(summary, 2) ?? 0, UInt64(Int32.max))),
+                                     modified: Proto.time(summary, 3), promptAt: Proto.time(summary, 10),
+                                     workspace: workspace, archived: archived))
+        }
+        return list
+    }
+}
+
+/// 스키마 없이 읽는 protobuf 한 겹: 번호마다 수(varint)나 바이트(길이가 붙은 것 — 글·안쪽 메시지). 고정 폭 수는 건너뛴다
+struct ProtoField {
+    let number: Int
+    let value: UInt64
+    let bytes: Data?  // 길이가 붙은 것이면 그 바이트, 수면 nil
+}
+
+enum Proto {
+    /// 깨진 데이터면 nil
+    static func read(_ data: Data) -> [ProtoField]? {
+        let bytes = [UInt8](data)
+        var fields: [ProtoField] = []
+        var i = 0
+        func varint() -> UInt64? {
+            var value: UInt64 = 0
+            var shift: UInt64 = 0
+            while shift < 64 && i < bytes.count {
+                let b = bytes[i]
+                i += 1
+                value |= UInt64(b & 0x7F) << shift
+                if b & 0x80 == 0 { return value }
+                shift += 7
+            }
+            return nil
+        }
+        while i < bytes.count {
+            guard let key = varint(), key >> 3 > 0, key >> 3 <= UInt64(Int32.max) else { return nil }
+            let number = Int(key >> 3)
+            switch key & 7 {
+            case 0:
+                guard let value = varint() else { return nil }
+                fields.append(ProtoField(number: number, value: value, bytes: nil))
+            case 1:
+                guard bytes.count - i >= 8 else { return nil }
+                i += 8
+            case 5:
+                guard bytes.count - i >= 4 else { return nil }
+                i += 4
+            case 2:
+                guard let length = varint(), length <= UInt64(bytes.count - i) else { return nil }
+                let end = i + Int(length)
+                fields.append(ProtoField(number: number, value: 0, bytes: Data(bytes[i..<end])))
+                i = end
+            default:
+                return nil
+            }
+        }
+        return fields
+    }
+
+    static func text(_ fields: [ProtoField], _ field: Int) -> String? {
+        guard let bytes = fields.first(where: { $0.number == field && $0.bytes != nil })?.bytes else { return nil }
+        return String(data: bytes, encoding: .utf8)
+    }
+
+    static func number(_ fields: [ProtoField], _ field: Int) -> UInt64? {
+        fields.first(where: { $0.number == field && $0.bytes == nil })?.value
+    }
+
+    static func message(_ fields: [ProtoField], _ field: Int) -> [ProtoField]? {
+        guard let bytes = fields.first(where: { $0.number == field && $0.bytes != nil })?.bytes else { return nil }
+        return read(bytes)
+    }
+
+    /// google.protobuf.Timestamp {1: 초, 2: 나노초}
+    static func time(_ fields: [ProtoField], _ field: Int) -> Date? {
+        guard let stamp = message(fields, field), let seconds = number(stamp, 1), seconds > 0, seconds < 253_402_300_800 else { return nil }
+        return Date(timeIntervalSince1970: Double(seconds) + Double(min(number(stamp, 2) ?? 0, 999_999_999)) / 1_000_000_000)
+    }
+}
+
 /// 세션 줄을 누르면 그 대화를 연다: 데스크톱 앱 세션은 앱의 링크(claude://…, codex://threads/…)로 그 대화를,
-/// 링크가 없는 터미널 세션은 그 프로세스를 띄운 터미널 앱(Ghostty·cmux·터미널 등)을 앞으로(어느 탭인지까지는 못 고른다)
+/// 링크가 없는 터미널 세션은 그 프로세스를 띄운 터미널 앱(Ghostty·cmux·터미널 등)을 앞으로(어느 탭인지까지는 못 고른다).
+/// Antigravity 대화는 여는 링크가 없어 Antigravity 앱(agy 는 그 터미널)을 앞으로 가져온다
 enum SessionOpener {
     static func open(_ s: AgentSession) {
         if let link = s.link, let url = URL(string: link), NSWorkspace.shared.urlForApplication(toOpen: url) != nil {
@@ -2001,7 +2268,7 @@ func describeSession(_ s: AgentSession, now: Date) -> String {
     let home = homeDir
     let place = s.cwd.hasPrefix(home) ? "~" + s.cwd.dropFirst(home.count) : s.cwd
     let note = s.background ? " " + T("(뒤에서 명령이 아직 도는 중)") : s.aborted ? " " + T("(중단됨)") : ""
-    return "\(s.tool == .claude ? "Claude" : "Codex") · \(s.name) — \(sessionStatusText(s, now: now))\(note)\(place.isEmpty ? "" : " · \(place)")"
+    return "\(s.tool.title) · \(s.name) — \(sessionStatusText(s, now: now))\(note)\(place.isEmpty ? "" : " · \(place)")"
 }
 
 /// 「세션」 아래 한 줄씩(--print·--sessions, Windows 판 Report.DescribeSessions 와 같다)
@@ -2234,6 +2501,15 @@ final class UsageModel: ObservableObject {
 let claudeTint = Color(red: 0.851, green: 0.467, blue: 0.341)
 let codexTint = Color(red: 0.063, green: 0.639, blue: 0.498)
 let geminiTint = Color(red: 0.482, green: 0.435, blue: 0.902)  // #7B6FE6 — 세션 「작업 중」 파랑과 헷갈리지 않는 보라빛 파랑
+
+/// 세션 줄 앞 점: 주황 Claude, 초록 Codex, 보라 Gemini
+func toolTint(_ tool: SessionTool) -> Color {
+    switch tool {
+    case .claude: return claudeTint
+    case .codex: return codexTint
+    case .gemini: return geminiTint
+    }
+}
 
 /// 누를 수 있는 곳: 칸 머리줄(접고 펴기), 세션 줄(그 대화 열기). 창 안 좌표(위에서부터)는 HitTargetKey 로 모은다
 enum HitTarget: Hashable {
@@ -2550,7 +2826,7 @@ struct SessionRow: View {
     var body: some View {
         let tint = sessionTint(session.state)
         HStack(spacing: look.length(6)) {
-            Circle().fill(session.tool == .claude ? claudeTint : codexTint).frame(width: look.length(5), height: look.length(5))
+            Circle().fill(toolTint(session.tool)).frame(width: look.length(5), height: look.length(5))
             look.shaded(Text(session.name)).font(.system(size: look.typeSize(11))).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: look.length(6))
             HStack(spacing: look.length(4)) {
@@ -3199,6 +3475,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private let codex = CodexReader()
     private let claudeSessions = ClaudeSessionReader()
     private let codexSessions = CodexSessionReader()
+    private let geminiSessions = GeminiSessionReader()
     private var panel: NSPanel!
     /// 사람이 둔 창의 왼쪽 아래 모서리. 창 높이가 바뀌어도 이 자리를 지키고 위로 늘거나 준다.
     private var anchor = NSPoint.zero
@@ -3326,7 +3603,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// 「세션 보이기」를 꺼도 읽는다 — 메뉴 막대 게이지를 누르면 나오는 세션 패널이 쓴다(Windows 판과 같다)
     @objc private func refreshSessions() {
         let now = Date()
-        let sessions = sortSessions(claudeSessions.read(now: now) + codexSessions.read(now: now))
+        let sessions = sortSessions(claudeSessions.read(now: now) + codexSessions.read(now: now) + geminiSessions.read(now: now))
         let resized = sessions.count != model.sessions.count  // 세션 칸이 생기거나 없어지거나 줄 수가 바뀌면 창 높이를 맞춘다
         model.now = now
         model.sessions = sessions
@@ -3541,10 +3818,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         return text
     }
 
-    /// 세션 줄 앞의 작은 점(주황 Claude, 초록 Codex)
+    /// 세션 줄 앞의 작은 점(주황 Claude, 초록 Codex, 보라 Gemini)
     private func toolDot(_ tool: SessionTool) -> NSImage {
-        let color = tool == .claude ? NSColor(srgbRed: 0xD9 / 255, green: 0x77 / 255, blue: 0x57 / 255, alpha: 1)
-                                    : NSColor(srgbRed: 0x10 / 255, green: 0xA3 / 255, blue: 0x7F / 255, alpha: 1)
+        let color: NSColor
+        switch tool {
+        case .claude: color = NSColor(srgbRed: 0xD9 / 255, green: 0x77 / 255, blue: 0x57 / 255, alpha: 1)
+        case .codex: color = NSColor(srgbRed: 0x10 / 255, green: 0xA3 / 255, blue: 0x7F / 255, alpha: 1)
+        case .gemini: color = NSColor(srgbRed: 0x7B / 255, green: 0x6F / 255, blue: 0xE6 / 255, alpha: 1)
+        }
         return NSImage(size: NSSize(width: 10, height: 10), flipped: false) { rect in
             color.setFill()
             NSBezierPath(ovalIn: rect.insetBy(dx: 1.5, dy: 1.5)).fill()
@@ -4615,7 +4896,7 @@ func takeSingleInstanceLock() -> Bool {
     print("  " + T("Antigravity /quota: {0}", geminiError ?? T("됨 · {0}초 · {1}", String(format: "%.1f", geminiSeconds),
                                                                      GeminiQuota.findAgy() ?? "-")))
     let sessionsAt = Date()
-    print(describeSessions(sortSessions(ClaudeSessionReader().read(now: sessionsAt) + CodexSessionReader().read(now: sessionsAt)), now: sessionsAt))
+    print(describeSessions(readSessionsOnce(now: sessionsAt), now: sessionsAt))
 }
 
 /// --check-update: 올라온 최신 판만 본다(바꾸지 않음)
@@ -4738,7 +5019,7 @@ private func fillSnapshotSample(_ model: UsageModel) {
         codex.readServerSync()
         model.codex = codex.current
         model.gemini = GeminiQuota.read(now: model.now)
-        model.sessions = sortSessions(ClaudeSessionReader().read(now: model.now) + CodexSessionReader().read(now: model.now))
+        model.sessions = readSessionsOnce(now: model.now)
     }
     model.appearance.labelExtra = labelExtra(model)
     let content: AnyView = panel ? AnyView(SessionPanelView(model: model)) : AnyView(PetView(model: model))
@@ -4810,7 +5091,7 @@ enum Main {
         }
         if args.contains("--sessions") {  // 세션 목록만(값은 묻지 않는다) — Windows 판 AIUsageStatus --sessions 와 같다
             let now = Date()
-            print(describeSessions(sortSessions(ClaudeSessionReader().read(now: now) + CodexSessionReader().read(now: now)), now: now))
+            print(describeSessions(readSessionsOnce(now: now), now: now))
             return
         }
         if let i = args.firstIndex(of: "--gauge-snapshot") {

@@ -1175,7 +1175,7 @@ sealed class MainForm : Form
 
     static readonly Dictionary<SessionTool, Bitmap> toolDots = new();
 
-    /// 세션 줄 앞의 작은 점(주황 Claude, 초록 Codex)
+    /// 세션 줄 앞의 작은 점(주황 Claude, 초록 Codex, 보라 Gemini)
     static Bitmap ToolDot(SessionTool tool)
     {
         if (toolDots.TryGetValue(tool, out var made)) return made;
@@ -1183,7 +1183,7 @@ sealed class MainForm : Form
         using (var g = Graphics.FromImage(bitmap))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using var brush = new SolidBrush(tool == SessionTool.Claude ? Palette.Claude : Palette.ChatGPT);
+            using var brush = new SolidBrush(Palette.Tool(tool));
             g.FillEllipse(brush, 4, 4, 8, 8);
         }
         return toolDots[tool] = bitmap;
@@ -1546,6 +1546,8 @@ static class Palette
     /// 세션 「작업 중」 파랑과 헷갈리지 않는 보라빛 파랑(맥판 geminiTint 와 같다)
     public static readonly Color Gemini = Color.FromArgb(0x7B, 0x6F, 0xE6);
     public static Color Of(Pane pane) => pane switch { Pane.Codex => ChatGPT, Pane.Gemini => Gemini, _ => Claude };
+    /// 세션 줄 앞 점: 주황 Claude, 초록 Codex, 보라 Gemini
+    public static Color Tool(SessionTool tool) => tool switch { SessionTool.Codex => ChatGPT, SessionTool.Gemini => Gemini, _ => Claude };
     // 세션 상태: 입력 필요 주황, 작업 중 파랑, 작업 완료 초록
     public static readonly Color Waiting = Color.FromArgb(0xFF, 0x9F, 0x0A);
     public static readonly Color Working = Color.FromArgb(0x0A, 0x84, 0xFF);

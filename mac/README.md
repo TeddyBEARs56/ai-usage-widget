@@ -22,23 +22,24 @@ Dock 에서 켜고 끄는 맥 앱. 창은 Codex 펫처럼 다른 창 위·모든
 
 ## 세션 목록
 
-이 맥에서 켜 둔 Claude Code·Codex 세션(터미널과 데스크톱 앱 모두)을 한 줄씩 보여 준다(3초마다). 처음엔 창 맨 위, 「칸 순서」로 자리를 바꿀 수 있다. 1.8 부터 Windows 판(1.4.1)과 같은 이름·모양·규칙이다. 세션이 늘면 창은 아래 모서리를 그대로 두고 위로 늘어난다. 위로 늘다가 화면 위 끝에 닿으면 넘친 만큼만 아래로 밀린다(기억한 자리는 그대로). 열린 세션이 없으면 칸이 없어진다. 한 줄은 「● 이름 ……… 기호 상태」 — 앞의 작은 점은 도구(주황 Claude, 초록 Codex).
+이 맥에서 켜 둔 Claude Code·Codex·Gemini(Antigravity, 2.0.2 부터) 세션(터미널과 데스크톱 앱 모두)을 한 줄씩 보여 준다(3초마다). 처음엔 창 맨 위, 「칸 순서」로 자리를 바꿀 수 있다. 1.8 부터 Windows 판(1.4.1)과 같은 이름·모양·규칙이다. 세션이 늘면 창은 아래 모서리를 그대로 두고 위로 늘어난다. 위로 늘다가 화면 위 끝에 닿으면 넘친 만큼만 아래로 밀린다(기억한 자리는 그대로). 열린 세션이 없으면 칸이 없어진다. 한 줄은 「● 이름 ……… 기호 상태」 — 앞의 작은 점은 도구(주황 Claude, 초록 Codex, 보라 Gemini).
 
 | 표시 | 뜻 | 어떻게 아나 |
 |---|---|---|
 | 주황 ! 입력 필요 | 권한 묻기 등에서 내 답을 기다림(Claude 만) | `~/.claude/sessions/<pid>.json` 의 `status: waiting` |
-| 파랑 ◌ 작업 중 N분 | 답을 만드는 중(고리가 돈다) | Claude `busy`·`shell`, Codex 기록 마지막이 `task_started` |
-| 초록 ✓ 작업 완료 N분 전 | 답을 마치고 다음 지시를 기다림 | Claude `idle`, Codex 기록 마지막이 `task_complete` 또는 `turn_aborted`, 작업 중인데 그 기록 파일을 연 codex 프로세스가 없음(이 둘은 메뉴에 「(중단됨)」) |
+| 파랑 ◌ 작업 중 N분 | 답을 만드는 중(고리가 돈다) | Claude `busy`·`shell`, Codex 기록 마지막이 `task_started`, Gemini 대화 요약의 상태 2 |
+| 초록 ✓ 작업 완료 N분 전 | 답을 마치고 다음 지시를 기다림 | Claude `idle`, Codex 기록 마지막이 `task_complete` 또는 `turn_aborted`, 작업 중인데 그 기록 파일을 연 codex 프로세스가 없음(이 둘은 메뉴에 「(중단됨)」), Gemini 대화 요약의 상태 1 |
 
 - 순서: 입력 필요 → 작업 중 → 작업 완료, 같은 상태는 최근에 바뀐 것부터. 8개가 넘으면 7줄과 「외 N개」.
-- **누르면 그 대화가 열린다**(줄에 마우스를 올리면 밝아지고 손가락 커서): Claude 데스크톱 앱 Code 탭 세션은 `claude://claude.ai/epitaxy/<hostSessionId>`, Codex 앱 대화는 `codex://threads/<대화 id>` 로 그 앱의 그 대화를, 터미널에서 연 세션은 그 세션을 띄운 터미널 앱(Ghostty·cmux·터미널 등)을 앞으로 가져온다(어느 탭인지까지는 못 고른다).
+- **누르면 그 대화가 열린다**(줄에 마우스를 올리면 밝아지고 손가락 커서): Claude 데스크톱 앱 Code 탭 세션은 `claude://claude.ai/epitaxy/<hostSessionId>`, Codex 앱 대화는 `codex://threads/<대화 id>` 로 그 앱의 그 대화를, 터미널에서 연 세션은 그 세션을 띄운 터미널 앱(Ghostty·cmux·터미널 등)을 앞으로 가져온다(어느 탭인지까지는 못 고른다). Antigravity 는 대화를 여는 링크가 없어 Antigravity 앱을 앞으로 가져온다(`agy` 대화는 `agy` 가 하나만 떠 있을 때 그 터미널).
 - **칸 접기**: 「세션」·「Claude」·「ChatGPT」·「Gemini」 머리줄을 누르면 접히고 다시 누르면 펴진다(오른쪽 끝 ▲/▼, 다음 실행에도 기억 — `foldSessions`·`foldClaude`·`foldCodex`·`foldGemini`). 접은 세션은 머리줄에 「입력 1 · 진행 1 · 완료 2」(0개는 빼고, 입력 필요는 주황·작업 중은 파랑)만, 접은 Claude·ChatGPT 는 주간 막대와 남은 % 한 줄만.
 - 이름: Claude 는 직접 붙인 이름(데스크톱 앱 사이드바 제목·`/rename`), 없으면 Claude 가 붙인 제목(대화 기록의 `ai-title`, /resume 목록과 같은 것), 그것도 없으면 지금 폴더. Codex 는 Codex 앱이 붙인 대화 제목(`~/.codex/session_index.jsonl` 의 `thread_name`), 없으면(CLI) 작업 폴더. 길면 끝을 줄인다. 전체 경로는 창 오른쪽 클릭 메뉴에 나온다.
   - `~/.claude/sessions/<pid>.json` 의 `name` 은 직접 붙이지 않았으면(`nameSource: derived`) 켤 때 시작 폴더로 한 번 만든 「폴더-16진수 2자리」(예: `cyborg-blog-2d`)라, 다른 폴더로 옮기거나 일이 바뀌어도 그대로다. 그래서 쓰지 않는다.
 - Claude: 사람이 연 세션만 — 이 앱이 띄우는 `claude -p "/usage"` 조회와 스크립트의 `claude -p` 처럼 뒤에서 도는 실행(세션 파일의 `entrypoint: sdk-cli`, 데스크톱 앱 대화 표시 `hostSessionId` 없음)은 빠진다(1.9.1 부터, `kind` 는 이런 실행도 `interactive` 로 적혀 그것만으로는 못 가린다). pid 가 꺼졌거나 다른 프로세스가 다시 쓴 파일(`procStart` 시작 시각으로 가린다)은 건너뛴다. 세션을 닫을 때까지 보인다.
 - Claude 는 뒤에서 도는 명령(백그라운드 실행)이 있으면 답을 마친 뒤에도 `busy`·`shell` 로 남는다. 그래서 대화 기록(`~/.claude/projects/…/<세션>.jsonl`) 끝에 차례가 끝난 표시(`turn_duration`)가 있으면 「작업 완료」로 본다. 오른쪽 클릭 메뉴에는 「뒤에서 명령이 아직 도는 중」이 붙는다.
 - Codex: 데스크톱 앱은 대화를 처음 만든 날짜 폴더(예: `sessions/2026/10/30`)에 계속 이어 쓰므로 날짜 폴더가 아니라 최근 30분 안에 바뀐 기록과 지금 codex 가 연 기록을 본다. 작업 중인지는 그 기록 파일을 연 codex 프로세스로 안다(Windows 판은 그걸 알기 어려워 「기록이 20분 넘게 안 바뀌었거나 codex 가 없으면 중단」으로 본다). 끝난 작업은 30분 뒤 빠지고, 제목 없는 CLI 작업을 같은 폴더에서 다시 돌리면 앞의 끝난 기록은 빠진다. Codex 가 스스로 띄운 하위 작업은 보이지 않는다.
-- Claude 쪽 파일은 공식 문서에 없는 형식이라 Claude Code 업데이트로 바뀔 수 있다. 모르는 상태 값은 회색 「알 수 없음」으로 보인다.
+- Gemini(2.0.2 부터): Antigravity(데스크톱 앱과 `agy` CLI)가 대화 목록을 남기는 요약 파일 `~/.gemini/antigravity/agyhub_summaries_proto.pb`·`~/.gemini/antigravity-cli/jetbox_summaries_proto.pb`(protobuf, 대화에 단계가 붙을 때마다 다시 쓰인다)에서 대화마다 상태(2 작업 중, 1 작업 완료)·제목·작업 폴더·마지막으로 바뀐 때·내가 마지막으로 말한 때를 읽는다. 「작업 중 N분」은 내가 마지막으로 말한 때부터 — 계획 승인처럼 말 없이 이어진 차례는 이 앱이 작업 중으로 바뀐 것을 본 때부터. 이름은 대화 제목(직접 고친 제목이 먼저, `agy` 는 첫 지시문의 첫 줄), 없으면 작업 폴더. 끝난 대화는 30분 뒤 빠지고, 보관함에 넣은 대화와 아직 아무것도 안 한 빈 대화는 보이지 않는다. 작업 중 표시가 남았는데 Antigravity(`agy` 대화는 `agy`)가 꺼졌거나 20분 넘게 조용하면 중단으로 본다. 권한 묻기처럼 내 답을 기다리는 때는 이 파일로 가릴 수 없어 「작업 중」으로 보인다. Windows 판(1.5.2)과 같은 규칙이고, Windows 판만 Antigravity 가 WSL 에 붙어 있을 때 그 안의 대화도 읽는다.
+- Claude·Antigravity 쪽 파일은 공식 문서에 없는 형식이라 업데이트로 바뀔 수 있다. 모르는 상태 값은 회색 「알 수 없음」으로 보인다.
 - claude.ai 웹·ChatGPT 앱 안의 대화는 보이지 않는다.
 - 세션 목록만 보기: `"…/AI 사용량.app/Contents/MacOS/AIUsagePet" --sessions`(Windows `AIUsageStatus.exe --sessions` 와 같다).
 

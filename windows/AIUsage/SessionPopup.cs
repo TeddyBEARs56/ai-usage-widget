@@ -47,7 +47,7 @@ static class SessionRow
         const TextFormatFlags flags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
         float unit = row.Height / 16f;
         int dot = Math.Max(4, (int)Math.Round(6 * unit));
-        using (var brush = new SolidBrush(s.Tool == SessionTool.Claude ? Palette.Claude : Palette.ChatGPT))
+        using (var brush = new SolidBrush(Palette.Tool(s.Tool)))
             g.FillEllipse(brush, row.Left, row.Top + (row.Height - dot) / 2f, dot, dot);
 
         var tint = Tint(s.State);
@@ -87,7 +87,8 @@ static class SessionRow
 }
 
 /// 세션 줄을 누르면 그 대화를 연다: 데스크톱 앱 세션은 앱의 링크(claude://…, codex://threads/…)로 그 대화를,
-/// 링크가 없는 터미널 세션은 그 프로세스를 띄운 터미널 창을 앞으로(Windows Terminal 은 어느 탭인지까지는 못 고른다)
+/// 링크가 없는 터미널 세션은 그 프로세스를 띄운 터미널 창을 앞으로(Windows Terminal 은 어느 탭인지까지는 못 고른다).
+/// Antigravity 대화는 여는 링크가 없어 Antigravity 창(agy 는 그 터미널)을 앞으로 가져온다
 static class SessionOpener
 {
     public static void Open(AgentSession s)

@@ -1999,7 +1999,7 @@ public static class Report
             Fmt.Describe(T("ChatGPT · 기록"), fromLog ?? new ProviderSnapshot { Message = T("최근 기록 없음") }, now),
             Fmt.Describe(T("ChatGPT · 서버"), codex.FromServer ?? new ProviderSnapshot { Message = codex.ServerError ?? T("실패") }, now),
             Fmt.Describe(T("ChatGPT · 표시"), codex.Current, now),
-        }).Concat(await DescribeGeminiAsync()).Append(DescribeSessions(new SessionReader().Read(DateTimeOffset.Now), DateTimeOffset.Now)));
+        }).Concat(await DescribeGeminiAsync()).Append(DescribeSessions(new SessionReader().Read(DateTimeOffset.Now, wait: true), DateTimeOffset.Now)));
     }
 
     static async Task<string[]> DescribeGeminiAsync()

@@ -27,7 +27,7 @@ Claude·ChatGPT(Codex)·Gemini(Antigravity) 사용 한도를 화면 위에 계�
 | ChatGPT 주간 | ChatGPT 플랜의 Codex 한도. 플랜에 5시간 한도가 있으면(Plus 등) 5시간 줄이 생긴다 |
 | Gemini 5시간·주간(맥 2.0·Windows 1.5.0 부터) | Antigravity(구글 AI 구독)의 Gemini 모델 한도. 「모델별 한도」를 켜면 Antigravity 안의 Claude·GPT 모델 한도(「Claude·GPT 5시간」·「Claude·GPT 주간」)도 보인다. 아직 안 쓴 창은 초기화 시각이 「–」. [Antigravity CLI(`agy`)](#값의-출처두-판-공통)가 깔려 있고 로그인돼 있어야 하고, 그런 컴퓨터에서만 처음부터 켜져 있다 |
 | 오른쪽 위 「방금·n분 전」 | 그 값을 마지막으로 받은 때 |
-| 세션(맥 판, Windows 1.4.1 부터) | 이 컴퓨터에서 연 Claude Code·Codex 세션(터미널과 데스크톱 앱 모두)이 작업 중인지, 끝났는지, 내 입력을 기다리는지. 줄을 누르면 그 대화가 열린다. 열린 세션이 없으면 칸이 없어진다. 자세한 것은 [mac/README.md](mac/README.md#세션-목록)·[windows/README.md](windows/README.md#세션) |
+| 세션(맥 판, Windows 1.4.1 부터) | 이 컴퓨터에서 연 Claude Code·Codex 세션(터미널과 데스크톱 앱 모두)이 작업 중인지, 끝났는지, 내 입력을 기다리는지. 맥 2.0.2·Windows 1.5.2 부터 Gemini(Antigravity 데스크톱 앱·`agy`) 대화도 — Windows 판은 Antigravity 가 WSL 에 붙어 있을 때 그 안의 대화까지. 줄을 누르면 그 대화가 열린다. 열린 세션이 없으면 칸이 없어진다. 자세한 것은 [mac/README.md](mac/README.md#세션-목록)·[windows/README.md](windows/README.md#세션) |
 
 ChatGPT 대화(웹·앱) 자체의 한도는 밖에서 읽을 방법이 없어 Codex 한도만 보여 준다.
 
