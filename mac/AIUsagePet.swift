@@ -5382,14 +5382,27 @@ private enum EarlyReset {
     static func clean(_ events: [UsageEvent]) -> [UsageEvent] {
         let usage = events.filter { $0.provider == "claude" && $0.source == ClaudeUsageCommand.historySource }
         guard !usage.isEmpty else { return events }
-        return events.filter { e in
+        // 클로저의 형과 식을 풀어 적는다 — 한 줄로 이으면 CI 의 Swift(6.1)가 「제한 시간 안에 형을 못 정한다」며 컴파일하지 못한다
+        return events.filter { (e: UsageEvent) -> Bool in
             guard e.source == "claude-session" else { return true }
             var lo = 0, hi = usage.count  // e 보다 늦지 않은 첫 /usage 기록
-            while lo < hi { let mid = (lo+hi)/2; if usage[mid].atMs < e.atMs { lo = mid+1 } else { hi = mid } }
-            let nearest = [lo-1, lo].filter { usage.indices.contains($0) }.map { usage[$0] }
-                .min { abs($0.atMs-e.atMs) < abs($1.atMs-e.atMs) }
-            guard let u = nearest, abs(u.atMs-e.atMs) <= near else { return true }
-            return abs(e.used-u.used) <= ClaudeReader.staleMargin
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if usage[mid].atMs < e.atMs { lo = mid + 1 } else { hi = mid }
+            }
+            // 바로 앞·뒤 /usage 기록 가운데 더 가까운 것(같으면 앞의 것)
+            var nearest: UsageEvent?
+            var nearestGap: Int64 = 0
+            for index in [lo - 1, lo] where usage.indices.contains(index) {
+                let gap: Int64 = abs(usage[index].atMs - e.atMs)
+                if nearest == nil || gap < nearestGap {
+                    nearest = usage[index]
+                    nearestGap = gap
+                }
+            }
+            guard let u = nearest, nearestGap <= near else { return true }
+            let difference: Double = abs(e.used - u.used)
+            return difference <= ClaudeReader.staleMargin
         }
     }
 
