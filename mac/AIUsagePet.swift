@@ -432,13 +432,15 @@ enum ClaudeUsageCommand {
         return nil
     }
 
-    static func findClaude() -> String? {
+    static func findClaude() -> String? { findClaudeCLI() ?? desktopBundled() }
+
+    /// 따로 깐 Claude Code CLI(네이티브·Homebrew·npm·PATH). 데스크톱 앱이 품은 claude 는 빼는데, 그것은 앱이 직접 업데이트한다
+    static func findClaudeCLI() -> String? {
         let fm = FileManager.default
         var candidates = [homeDir + "/.local/bin/claude", homeDir + "/.claude/local/claude",
                           "/opt/homebrew/bin/claude", "/usr/local/bin/claude"]
         for dir in (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":") { candidates.append(String(dir) + "/claude") }
-        if let found = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) { return found }
-        return desktopBundled()
+        return candidates.first(where: { fm.isExecutableFile(atPath: $0) })
     }
 
     /// Claude 데스크톱 앱이 Code 탭용으로 품고 있는 Claude Code(claude-code/<버전>/<id>/claude.app) 중 가장 높은 버전.
@@ -517,13 +519,16 @@ enum ClaudeUsageCommand {
         catch { return RunResult(error: T("claude 를 실행하지 못했습니다")) }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: exe)
-        process.arguments = ["-p", "/usage", "--output-format", "json", "--no-session-persistence"]
+        // --strict-mcp-config: MCP 서버(사용자가 설정한 ssh·node 등)를 띄우지 않는다 — /usage 에는 필요 없다(Windows 판과 같다)
+        process.arguments = ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config"]
         process.currentDirectoryURL = URL(fileURLWithPath: workDir)
         var env = ProcessInfo.processInfo.environment
         // npm 판 claude 는 node 스크립트라 그 폴더(node 가 같이 있는 곳)를 PATH 앞에 붙인다
         let exeDir = (exe as NSString).deletingLastPathComponent
         env["PATH"] = ([exeDir] + (env["PATH"] ?? "").split(separator: ":").map(String.init) + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"])
             .joined(separator: ":")
+        // 이 앱이 쉬는 틈에 `claude update` 를 하므로, 값을 물을 때마다 claude 가 스스로 업데이트하지 않게 한다(Windows 판과 같다)
+        env["DISABLE_AUTOUPDATER"] = "1"
         process.environment = env
         let out = Pipe()
         process.standardOutput = out
@@ -574,8 +579,9 @@ enum ClaudeUsageCommand {
 
     // 「Current session: 8% used · resets Nov 20, 3:10pm (Asia/Seoul)」「Current week (all models): 70% used · resets …」
     // 「Current week (Fable): 89% used · resets …」(모델별 주간 — 옛 판은 「(Sonnet only)」)
+    // 2.1.347 부터는 「Current session: 37% used · 3h 16m of 5h · resets …」「… 64% used · day 3 of 7 · resets …」처럼 사이에 칸이 더 붙는다(건너뛴다)
     private static let usageLine = try! NSRegularExpression(
-        pattern: #"^Current (?:(?<session>session)|week \((?<scope>[^)]+)\))\s*:\s*(?<used>\d+(?:\.\d+)?)\s*%\s*used(?:\s*·\s*resets\s+(?<reset>.+?))?\s*$"#,
+        pattern: #"^Current (?:(?<session>session)|week \((?<scope>[^)]+)\))\s*:\s*(?<used>\d+(?:\.\d+)?)\s*%\s*used(?:\s*·(?!\s*resets\s)[^·]*)*(?:\s*·\s*resets\s+(?<reset>.+?))?\s*$"#,
         options: [.caseInsensitive])
 
     /// 열쇠: five_hour, seven_day, 모델별 주간은 「seven_day:<모델>」(ClaudeReader.modelPrefix)
@@ -952,7 +958,7 @@ enum ClaudeCodeLink {
 
 final class CodexReader {
     private var lastLogKey = ""
-    private var fetching = false
+    private(set) var fetching = false
     private var account: String?
     private var logAccounts: [String: String?] = [:]  // 기록 파일 → 만든 계정(파일마다 한 번만 읽는다)
     private(set) var fromLog: ProviderSnapshot?
@@ -1304,6 +1310,9 @@ enum GeminiQuota {
         process.arguments = ["-p", "/quota", "--output-format", "json", "--print-timeout", "30s", "--log-file", logPath]
         process.currentDirectoryURL = URL(fileURLWithPath: workDir)
         var env = ProcessInfo.processInfo.environment
+        // agy 는 마지막 확인이 15분 넘었으면 물을 때마다 뒤에서 업데이트 도우미(agy --bg-updater)를 띄운다.
+        // 업데이트는 이 앱이 쉬는 틈에 `agy update` 로 하므로 여기서는 끈다(Windows 판과 같다)
+        env["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true"
         env["PATH"] = ([(exe as NSString).deletingLastPathComponent] + (env["PATH"] ?? "").split(separator: ":").map(String.init)
                        + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]).joined(separator: ":")
         process.environment = env
@@ -3280,6 +3289,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var askingUsage = false
     private var liveRows: [UsageEvent] { UsageEvent.liveRows(claude: model.claude, codex: codex, gemini: model.gemini) }
     private var askingGemini = false
+    // CLI 자동 업데이트(Windows 판과 같다): 1분마다 때가 된 도구가 쉬고 있는지 본다. 업데이트하는 동안 그 도구에는 값을 묻지 않는다
+    private var cliDue: [SessionTool: Date] = Dictionary(uniqueKeysWithValues: CLIUpdater.tools.map { ($0, Date().addingTimeInterval(CLIUpdater.firstDelay)) })
+    private var cliLastBusy: [SessionTool: Date] = Dictionary(uniqueKeysWithValues: CLIUpdater.tools.map { ($0, Date()) })
+    private var cliNoted: Set<SessionTool> = []
+    private var cliUpdating: SessionTool?
     private var trendOpen: Bool { trendWindow?.isVisible == true || trendWindow?.isMiniaturized == true }
 
     @objc private func openTrend() {
@@ -3445,7 +3459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// Antigravity `agy /quota` 로 Gemini 한도를 묻는다(5분마다·새로고침·켤 때). 로그인 전이면 묻지 않는다
     private func askGemini() {
-        guard !askingGemini, model.showGemini, GeminiQuota.blockedReason() == nil else { return }
+        guard !askingGemini, model.showGemini, cliUpdating != .gemini, GeminiQuota.blockedReason() == nil else { return }
         askingGemini = true
         DispatchQueue.global(qos: .utility).async {
             GeminiQuota.fetch()
@@ -3457,7 +3471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func askClaudeUsage(_ reason: String) {
-        guard !askingUsage, model.showClaude, ClaudeUsageCommand.disabledReason() == nil else { return }
+        guard !askingUsage, model.showClaude, cliUpdating != .claude, ClaudeUsageCommand.disabledReason() == nil else { return }
         askingUsage = true
         usageAskedAt = Date()
         activity.take()
@@ -3500,6 +3514,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         Timer.scheduledTimer(timeInterval: 3, target: self, selector: #selector(refreshSessions), userInfo: nil, repeats: true)
         Timer.scheduledTimer(timeInterval: 300, target: self, selector: #selector(refreshServer), userInfo: nil, repeats: true)
         Timer.scheduledTimer(timeInterval: 5, target: self, selector: #selector(checkClaudeUsage), userInfo: nil, repeats: true)
+        Timer.scheduledTimer(timeInterval: 60, target: self, selector: #selector(checkCLIUpdates), userInfo: nil, repeats: true)
         DispatchQueue.main.asyncAfter(deadline: .now() + Updater.firstDelay) { [weak self] in self?.checkForUpdate(manual: false) }
         Timer.scheduledTimer(timeInterval: Updater.interval, target: self, selector: #selector(autoCheckForUpdate), userInfo: nil, repeats: true)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refreshAll),
@@ -3607,6 +3622,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let resized = sessions.count != model.sessions.count  // 세션 칸이 생기거나 없어지거나 줄 수가 바뀌면 창 높이를 맞춘다
         model.now = now
         model.sessions = sessions
+        for session in sessions where CLIUpdater.busy(session) { cliLastBusy[session.tool] = now }
         if let id = model.hovered, !sessions.contains(where: { $0.id == id }) { model.hovered = nil }
         if resized { afterUpdate() } else { updateGauge() }
         if sessionPanel?.isVisible == true { DispatchQueue.main.async { self.placeSessionPanel(animated: false) } }
@@ -3614,7 +3630,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @objc private func refreshServer() {
         askGemini()
-        guard model.showCodex else { return }  // ChatGPT 칸을 껐으면 codex 를 띄우지 않는다
+        guard model.showCodex, cliUpdating != .codex else { return }  // ChatGPT 칸을 껐으면 codex 를 띄우지 않는다
         codex.refreshServer { [weak self] in
             guard let self else { return }
             self.model.codex = self.codex.current
@@ -3864,6 +3880,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         menuItem(T("업데이트 확인 (지금 {0})", Updater.current), #selector(manualCheckForUpdate))
     }
 
+    /// 때가 됐고(켠 뒤 10분, 그 뒤 6시간마다) 그 도구의 세션이 5분째 쉬고 있으면 그 도구 하나를 업데이트한다(한 번에 하나씩)
+    @objc private func checkCLIUpdates() {
+        guard cliUpdating == nil, CLIUpdater.enabled else { return }
+        let now = Date()
+        for tool in CLIUpdater.tools {
+            guard let due = cliDue[tool], now >= due else { continue }
+            let target = CLIUpdater.target(tool)
+            guard let exe = target.exe else {
+                if cliNoted.insert(tool).inserted { CLIUpdater.log("\(CLIUpdater.name(tool)) 건너뜀: \(target.skip ?? "")") }
+                cliDue[tool] = now.addingTimeInterval(CLIUpdater.interval)
+                continue
+            }
+            if now.timeIntervalSince(cliLastBusy[tool] ?? now) < CLIUpdater.idleFor {
+                if cliNoted.insert(tool).inserted { CLIUpdater.log("\(CLIUpdater.name(tool)) 미룸: 작업 중이거나 입력을 기다리는 세션이 있음") }
+                continue
+            }
+            // 바로 그 도구에 값을 묻는 중이면 끝나길 기다린다(같은 실행 파일을 쓰는 동안 바꾸지 않게)
+            let asking: Bool
+            switch tool {
+            case .claude: asking = askingUsage
+            case .codex: asking = codex.fetching
+            case .gemini: asking = askingGemini
+            }
+            if asking { continue }
+            cliUpdating = tool
+            DispatchQueue.global(qos: .utility).async {
+                CLIUpdater.run(tool, exe: exe)
+                DispatchQueue.main.async {
+                    self.cliUpdating = nil
+                    self.cliDue[tool] = Date().addingTimeInterval(CLIUpdater.interval)
+                    self.cliNoted.remove(tool)
+                }
+            }
+            return  // 다음 도구는 다음 확인(1분 뒤)에
+        }
+    }
+
+    @objc private func toggleCLIUpdate() { UserDefaults.standard.set(!CLIUpdater.enabled, forKey: CLIUpdater.key) }
+
+    /// 메뉴 풍선: 도구마다 마지막 결과(없으면 다음 확인 시각)와 기록 파일
+    private func cliUpdateTip() -> String {
+        var lines = [T("세션이 5분 넘게 쉬고 있을 때 6시간마다 확인합니다")]
+        for tool in CLIUpdater.tools {
+            let state: String
+            if cliUpdating == tool { state = T("업데이트 중") }
+            else if let last = CLIUpdater.lastResult(tool) { state = last }
+            else { state = T("다음 확인 {0}", formatterPOSIX("HH:mm").string(from: cliDue[tool] ?? Date())) }
+            lines.append("\(CLIUpdater.name(tool)): \(state)")
+        }
+        lines.append(CLIUpdater.logPath)
+        return lines.joined(separator: "\n")
+    }
+
     @objc private func autoCheckForUpdate() { checkForUpdate(manual: false) }
     @objc private func manualCheckForUpdate() { checkForUpdate(manual: true) }
 
@@ -4040,6 +4109,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         submenu.addItem(.separator())
         submenu.addItem(menuItem(T("위치 초기화"), #selector(resetPosition)))
         submenu.addItem(updateMenuItem())
+        let cli = menuItem(T("CLI 자동 업데이트 (Claude·Codex·agy)"), #selector(toggleCLIUpdate))
+        cli.toolTip = cliUpdateTip()
+        submenu.addItem(cli)
         return groupItem(T("설정"), nil, submenu)
     }
 
@@ -4436,6 +4508,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             menuItem.state = (menuItem.representedObject as? String) == L10n.choice ? .on : .off
         case #selector(manualCheckForUpdate):
             return !updating  // 받는 중에는 흐리게
+        case #selector(toggleCLIUpdate):
+            menuItem.state = CLIUpdater.enabled ? .on : .off
         default:
             break
         }
@@ -4527,6 +4601,145 @@ enum StatusLine {
             if !parts.isEmpty { lines.append(parts.joined(separator: sep)) }
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+// MARK: - CLI 자동 업데이트
+
+/// Claude Code(`claude update`)·Codex(`codex update`)·Antigravity(`agy update`) — Windows 판 CliUpdate.cs 와 같은 규칙.
+/// 켠 뒤 10분, 그 뒤 도구마다 6시간마다 확인하고(Claude Code 는 거의 매일 새 판이 나와서 하루 몇 번이면 충분하다),
+/// 그 도구의 세션이 작업 중·입력 필요(모르는 상태 포함)가 아닌 채로 5분이 지났을 때만 한다 — 아니면 미뤘다가 쉬는 틈에.
+/// 앱 안에 든 CLI(Claude 데스크톱 앱·ChatGPT 앱 안의 것)는 그 앱이 업데이트하므로 건드리지 않는다. 결과: ~/.cache/ai-usage/cli-update.log
+/// 끄기: defaults write com.local.ai-usage-pet cliAutoUpdate -bool false (메뉴 설정 → CLI 자동 업데이트)
+enum CLIUpdater {
+    static let tools: [SessionTool] = [.claude, .codex, .gemini]
+    static let key = "cliAutoUpdate"
+    static let interval: TimeInterval = 6 * 3600
+    static let logPath = homeDir + "/.cache/ai-usage/cli-update.log"
+    /// 시험할 때는 AIUSAGE_CLI_UPDATE_DELAY·AIUSAGE_CLI_IDLE 로 초를 바꾼다
+    static var firstDelay: TimeInterval { seconds("AIUSAGE_CLI_UPDATE_DELAY", 600) }
+    static var idleFor: TimeInterval { seconds("AIUSAGE_CLI_IDLE", 300) }
+    static var enabled: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+    private static let lock = NSLock()
+    private static var lastResults: [SessionTool: String] = [:]
+
+    private static func seconds(_ name: String, _ fallback: TimeInterval) -> TimeInterval {
+        if let value = Double(ProcessInfo.processInfo.environment[name] ?? ""), value >= 0 { return value }
+        return fallback
+    }
+
+    static func name(_ tool: SessionTool) -> String {
+        switch tool {
+        case .claude: return "Claude Code"
+        case .codex: return "Codex"
+        case .gemini: return "agy"
+        }
+    }
+
+    /// 그 세션이 업데이트를 미룰 상태인지: 작업 중·입력 필요, 그리고 무슨 상태인지 모르는 것
+    static func busy(_ session: AgentSession) -> Bool { session.state != .done }
+
+    /// 도구마다 마지막 결과 한 줄(메뉴 풍선에 보인다)
+    static func lastResult(_ tool: SessionTool) -> String? { lock.withLock { lastResults[tool] } }
+
+    /// 업데이트할 실행 파일. 없거나 앱이 관리하면 nil 과 그 이유
+    static func target(_ tool: SessionTool) -> (exe: String?, skip: String?) {
+        switch tool {
+        case .claude:
+            if let exe = ClaudeUsageCommand.findClaudeCLI() { return (exe, nil) }
+            return (nil, "따로 깐 claude 없음(데스크톱 앱 것은 앱이 업데이트)")
+        case .codex:
+            guard let exe = CodexReader.codexExecutable() else { return (nil, "codex 없음") }
+            if exe.contains(".app/") { return (nil, "앱이 관리(\(exe))") }
+            return (exe, nil)
+        case .gemini:
+            if let exe = GeminiQuota.findAgy() { return (exe, nil) }
+            return (nil, "agy 없음")
+        }
+    }
+
+    /// `<exe> update` 를 돌리고 결과 한 줄을 남긴다(부른 스레드에서 끝날 때까지 — 창은 뒤에서 부른다).
+    /// 앞뒤로 --version 을 물어 무엇에서 무엇으로 바뀌었는지 적는다
+    @discardableResult
+    static func run(_ tool: SessionTool, exe: String) -> String {
+        let started = Date()
+        let before = version(exe)
+        let result = execute(exe, ["update"], timeout: 600)
+        let after = version(exe)
+        let summary: String
+        if let exit = result.exit {
+            if let before, let after, before != after { summary = "\(before) → \(after)" }
+            else if exit == 0 { summary = "최신 \(after ?? before ?? "?")" }
+            else { summary = "실패(끝 코드 \(exit)): \(tail(result.output))" }
+        } else {
+            summary = "실패: \(result.output)"
+        }
+        let line = "\(name(tool)) \(summary) (\(String(format: "%.1f", Date().timeIntervalSince(started)))초)"
+        log(line)
+        let stamp = formatterPOSIX("MM-dd HH:mm").string(from: Date())
+        lock.withLock { lastResults[tool] = "\(stamp) \(summary)" }
+        return line
+    }
+
+    static func log(_ line: String) {
+        let fm = FileManager.default
+        if let size = (try? fm.attributesOfItem(atPath: logPath))?[.size] as? Int, size > 100_000 { try? fm.removeItem(atPath: logPath) }
+        let data = Data("\(formatterPOSIX("yyyy-MM-dd HH:mm:ss").string(from: Date())) \(line)\n".utf8)
+        if let handle = FileHandle(forWritingAtPath: logPath) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? fm.createDirectory(atPath: (logPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            fm.createFile(atPath: logPath, contents: data)
+        }
+    }
+
+    /// `--version` 출력에서 버전 숫자(예: 2.1.347). 못 읽으면 nil
+    private static func version(_ exe: String) -> String? {
+        let result = execute(exe, ["--version"], timeout: 30)
+        guard result.exit == 0, let range = result.output.range(of: #"\d+\.\d+(\.\d+)*"#, options: .regularExpression) else { return nil }
+        return String(result.output[range])
+    }
+
+    /// 실패했을 때 기록할 출력 끝(여러 줄을 「 | 」로 — 원인 줄은 흔히 마지막 줄보다 앞에 있다)
+    private static func tail(_ output: String) -> String {
+        let lines = output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let text = lines.suffix(8).joined(separator: " | ")
+        return text.count > 800 ? "…" + String(text.suffix(800)) : text
+    }
+
+    /// 끝 코드와 출력(표준 출력 + 오류 출력). 띄우지 못했거나 시간이 지나 끊었으면 끝 코드 nil 과 그 이유
+    private static func execute(_ exe: String, _ arguments: [String], timeout: TimeInterval) -> (exit: Int32?, output: String) {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: exe)
+        process.arguments = arguments
+        process.currentDirectoryURL = URL(fileURLWithPath: homeDir)
+        // Dock 에서 연 앱은 PATH 가 짧다. npm·Homebrew 로 깐 CLI 가 node·brew 를 찾을 수 있게 앞에 붙인다
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = ([(exe as NSString).deletingLastPathComponent] + (env["PATH"] ?? "").split(separator: ":").map(String.init)
+                       + ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]).joined(separator: ":")
+        process.environment = env
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = out
+        process.standardInput = FileHandle.nullDevice  // 묻는 말이 있어도 기다리지 않게
+        do { try process.run() } catch { return (nil, "실행하지 못함(\(error.localizedDescription))") }
+        var data = Data()
+        let reading = DispatchGroup()
+        reading.enter()
+        DispatchQueue.global(qos: .utility).async {
+            data = out.fileHandleForReading.readDataToEndOfFile()
+            reading.leave()
+        }
+        if reading.wait(timeout: .now() + timeout) == .timedOut {
+            process.terminate()
+            kill(process.processIdentifier, SIGKILL)
+            _ = reading.wait(timeout: .now() + 2)
+            return (nil, "\(Int(timeout / 60))분 안에 끝나지 않음")
+        }
+        process.waitUntilExit()
+        return (process.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 }
 

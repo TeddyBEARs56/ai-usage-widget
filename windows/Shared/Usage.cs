@@ -561,7 +561,10 @@ public static class ClaudeUsageCommand
         return null;
     }
 
-    public static string? FindClaude()
+    public static string? FindClaude() => FindClaudeCli() ?? DesktopBundled();
+
+    /// 따로 깐 Claude Code CLI(네이티브·npm·PATH). 데스크톱 앱이 품은 claude.exe 는 빼는데, 그것은 앱이 직접 업데이트한다
+    public static string? FindClaudeCli()
     {
         var home = Paths.Home;
         var candidates = new List<string>();
@@ -583,7 +586,7 @@ public static class ClaudeUsageCommand
         foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
             foreach (var name in names)
                 candidates.Add(Path.Combine(dir.Trim('"'), name));
-        return candidates.FirstOrDefault(File.Exists) ?? DesktopBundled();
+        return candidates.FirstOrDefault(File.Exists);
     }
 
     /// Claude 데스크톱 앱이 Code 탭용으로 품고 있는 Claude Code(claude-code\<버전>\<id>\claude.exe) 중 가장 높은 버전.
@@ -675,29 +678,30 @@ public static class ClaudeUsageCommand
             WorkingDirectory = WorkDir,
             StandardOutputEncoding = Encoding.UTF8,
         };
+        // 이 앱이 쉬는 틈에 `claude update` 를 하므로, 값을 물을 때마다 claude 가 스스로 업데이트하러 뒤에서 무언가를 띄우지 않게 한다
+        start.Environment["DISABLE_AUTOUPDATER"] = "1";
         if (exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
         {
             start.FileName = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
-            start.Arguments = $"/d /s /c \"\"{exe}\" -p /usage --output-format json --no-session-persistence\"";
+            start.Arguments = $"/d /s /c \"\"{exe}\" {string.Join(' ', Arguments)}\"";
         }
         else
         {
             start.FileName = exe;
-            foreach (var arg in new[] { "-p", "/usage", "--output-format", "json", "--no-session-persistence" }) start.ArgumentList.Add(arg);
+            foreach (var arg in Arguments) start.ArgumentList.Add(arg);
         }
 
-        using var process = new Process { StartInfo = start };
+        HiddenProcess started;
         try
         {
-            process.Start();
+            started = HiddenProcess.Start(start);
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             return new(null, T("claude 를 실행하지 못했습니다"));
         }
+        using var process = started;
         process.StandardInput.Close();  // 입력을 기다리지 않게
-        process.ErrorDataReceived += (_, _) => { };  // 오류 출력이 쌓여 멈추지 않게 비워 둔다
-        process.BeginErrorReadLine();
         using var timeout = new CancellationTokenSource(Timeout);
         try
         {
@@ -711,9 +715,13 @@ public static class ClaudeUsageCommand
         }
         finally
         {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            process.KillTree();
         }
     }
+
+    /// `claude -p /usage` 인자. --strict-mcp-config: MCP 서버(사용자가 설정한 ssh·node 등)를 띄우지 않는다 — /usage 에는 필요 없고,
+    /// 5분마다 쓸데없이 접속하거나 창을 띄울 수 있다
+    static readonly string[] Arguments = ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config"];
 
     /// `claude -p "/usage" --output-format json` 의 출력을 읽는다(시험할 수 있게 따로 둔다)
     public static ClaudeUsageResult Parse(string output, DateTimeOffset now)
@@ -746,7 +754,8 @@ public static class ClaudeUsageCommand
 
     // 「Current session: 8% used · resets Nov 20, 3:10pm (Asia/Seoul)」「Current week (all models): 70% used · resets …」
     // 「Current week (Fable): 89% used · resets …」(모델별 주간 — 옛 판은 「(Sonnet only)」)
-    static readonly Regex UsageLine = new(@"^Current (?:(?<session>session)|week \((?<scope>[^)]+)\))\s*:\s*(?<used>\d+(?:\.\d+)?)\s*%\s*used(?:\s*·\s*resets\s+(?<reset>.+?))?\s*$",
+    // 2.1.347 부터는 「Current session: 37% used · 3h 16m of 5h · resets …」「… 64% used · day 3 of 7 · resets …」처럼 사이에 칸이 더 붙는다(건너뛴다)
+    static readonly Regex UsageLine = new(@"^Current (?:(?<session>session)|week \((?<scope>[^)]+)\))\s*:\s*(?<used>\d+(?:\.\d+)?)\s*%\s*used(?:\s*·(?!\s*resets\s)[^·]*)*(?:\s*·\s*resets\s+(?<reset>.+?))?\s*$",
                                          RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// 열쇠: five_hour, seven_day, 모델별 주간은 「seven_day:<모델>」(ClaudeReader.ModelPrefix)
@@ -1354,17 +1363,16 @@ public sealed class CodexReader
             start.ArgumentList.Add("app-server");
         }
 
-        using var process = new Process { StartInfo = start };
+        HiddenProcess started;
         try
         {
-            process.Start();
+            started = HiddenProcess.Start(start);
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             return (null, T("codex 를 실행하지 못했습니다"));
         }
-        process.ErrorDataReceived += (_, _) => { };  // 오류 출력이 쌓여 멈추지 않게 비워 둔다
-        process.BeginErrorReadLine();
+        using var process = started;
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         try
@@ -1395,18 +1403,18 @@ public sealed class CodexReader
         }
         finally
         {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            process.KillTree();
         }
     }
 
-    static async Task Send(Process process, string line)
+    static async Task Send(HiddenProcess process, string line)
     {
         await process.StandardInput.WriteAsync(line + "\n");
         await process.StandardInput.FlushAsync();
     }
 
     /// 보낸 요청(id)에 대한 응답이 올 때까지 읽는다. 알림·서버 요청은 건너뛴다.
-    static async Task<JsonDocument?> Receive(Process process, int id, CancellationToken token)
+    static async Task<JsonDocument?> Receive(HiddenProcess process, int id, CancellationToken token)
     {
         while (true)
         {
@@ -1764,6 +1772,10 @@ public static class GeminiQuota
                 WorkingDirectory = WorkDir,
                 StandardOutputEncoding = Encoding.UTF8,
             };
+            // agy 는 마지막 확인이 15분 넘었으면 물을 때마다 뒤에서 「agy --bg-updater」를 띄우고, 그것이 새 콘솔로 `agy --version` 을 돌린다.
+            // Windows Terminal 이 기본 터미널이면 그 콘솔이 터미널 창으로 넘어가 순간 반짝이며 초점을 가져간다(숨긴 데스크톱으로도 못 막는다).
+            // 업데이트는 이 앱이 쉬는 틈에 `agy update` 로 하므로 여기서는 끈다(agy 기록: 「Auto-update disabled via environment variable」)
+            start.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
             string[] arguments = ["-p", "/quota", "--output-format", "json", "--print-timeout", "30s", "--log-file", LogPath];
             if (exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
             {
@@ -1775,18 +1787,17 @@ public static class GeminiQuota
                 start.FileName = exe;
                 foreach (var arg in arguments) start.ArgumentList.Add(arg);
             }
-            using var process = new Process { StartInfo = start };
+            HiddenProcess started;
             try
             {
-                process.Start();
+                started = HiddenProcess.Start(start);
             }
             catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
             {
                 return new(null, T("agy 를 실행하지 못했습니다"));
             }
+            using var process = started;
             process.StandardInput.Close();  // 입력을 기다리지 않게
-            process.ErrorDataReceived += (_, _) => { };  // 오류 출력이 쌓여 멈추지 않게 비워 둔다
-            process.BeginErrorReadLine();
             using var timeout = new CancellationTokenSource(Timeout);
             try
             {
@@ -1801,7 +1812,7 @@ public static class GeminiQuota
             }
             finally
             {
-                try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                process.KillTree();
             }
         }
         finally

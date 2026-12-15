@@ -271,6 +271,28 @@ static class Settings
         }
     }
 
+    /// CLI(Claude Code·Codex·agy) 자동 업데이트(값 CliAutoUpdate, 맥판 cliAutoUpdate). 값이 없으면 켬, 0 이면 끔.
+    public static bool CliAutoUpdate
+    {
+        get
+        {
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey(Key);
+                return key?.GetValue("CliAutoUpdate") is not int v || v != 0;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                return true;
+            }
+        }
+        set
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(Key);
+            key.SetValue("CliAutoUpdate", value ? 1 : 0, RegistryValueKind.DWord);
+        }
+    }
+
     /// 처음 칸 순서 — 맥판 Pane.standard 와 같다. 예전 판이 기억한 순서에 없는 칸(Gemini)은 맨 뒤에 붙는다
     public static readonly Pane[] StandardOrder = [Pane.Sessions, Pane.Claude, Pane.Codex, Pane.Gemini];
 

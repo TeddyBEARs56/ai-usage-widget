@@ -42,13 +42,13 @@ ChatGPT 대화(웹·앱) 자체의 한도는 밖에서 읽을 방법이 없어 C
 ## 값의 출처(두 판 공통)
 
 - **Claude**: 세 곳에서 읽고, 가장 나중에 받은 값을 쓴다. Claude Code 로그인 토큰은 읽지 않는다.
-  - **`claude /usage`(Windows 1.3.2·맥 1.8 부터)**: Codex 처럼 Claude Code 에게 직접 묻는다 — `claude -p "/usage" --output-format json --no-session-persistence` 를 창 없이 잠깐 띄운다(5초쯤). `/usage` 는 모델을 부르지 않는 Claude Code 안의 명령이라 한도를 쓰지 않고, 인증은 Claude Code 가 한다. 대화 기록도 남기지 않는다(`~/.cache/ai-usage/claude-usage` 폴더에서 띄우므로 `~/.claude.json` 에 그 폴더 항목 하나가 생긴다). 받은 값은 상태 표시줄 기록과 같은 모양으로 `~/.cache/ai-usage/claude/usage-command.json` 에 남겨 같은 규칙으로 합치고, 초기화 시각도 있다. 모델별 주간 한도(예: 「Current week (Fable)」)가 있으면 주간 아래에 그 모델 이름으로 한 줄 더 보인다(Windows 1.3.3·맥 1.8 부터, 1시간 안에 받은 /usage 값일 때만).
+  - **`claude /usage`(Windows 1.3.2·맥 1.8 부터)**: Codex 처럼 Claude Code 에게 직접 묻는다 — `claude -p "/usage" --output-format json --no-session-persistence --strict-mcp-config` 를 창 없이 잠깐 띄운다(2~5초). `--strict-mcp-config`(맥 2.1·Windows 1.6.0 부터)는 사용자가 설정한 MCP 서버(ssh·node 등)를 띄우지 않게 한다 — `/usage` 에는 필요 없는데 5분마다 접속하고 있었다. 환경 변수 `DISABLE_AUTOUPDATER=1` 로 이 실행에서는 Claude Code 가 스스로 업데이트하지 않는다(업데이트는 [CLI 자동 업데이트](#cli-자동-업데이트)가 쉬는 틈에 한다). `/usage` 는 모델을 부르지 않는 Claude Code 안의 명령이라 한도를 쓰지 않고, 인증은 Claude Code 가 한다. 대화 기록도 남기지 않는다(`~/.cache/ai-usage/claude-usage` 폴더에서 띄우므로 `~/.claude.json` 에 그 폴더 항목 하나가 생긴다). 받은 값은 상태 표시줄 기록과 같은 모양으로 `~/.cache/ai-usage/claude/usage-command.json` 에 남겨 같은 규칙으로 합치고, 초기화 시각도 있다. 모델별 주간 한도(예: 「Current week (Fable)」)가 있으면 주간 아래에 그 모델 이름으로 한 줄 더 보인다(Windows 1.3.3·맥 1.8 부터, 1시간 안에 받은 /usage 값일 때만).
     - **언제 묻나**: 앱을 켤 때, 이 PC 에서 Claude Code 가 응답했을 때(CLI·데스크톱 앱 Code 탭 모두 — `~/.claude/projects` 의 대화 기록이 바뀌는 것을 지켜본다: 응답이 끝나고 5초 잠잠하면, 긴 작업이면 30초마다, 두 번 사이는 1분 이상), 그리고 5분마다(claude.ai 웹·모바일·데스크톱 앱 Chat 처럼 이 PC 에 흔적이 없는 사용 몫). 「지금 새로고침」 하면 바로.
     - **어느 claude 를 쓰나**: Windows 는 `~\.local\bin\claude.exe`·npm 의 `claude.cmd`·PATH, 맥은 `~/.local/bin/claude`·`/opt/homebrew/bin`·`/usr/local/bin`·PATH. 없으면 Claude 데스크톱 앱이 품은 것(Windows `Claude-Data\claude_<id>\claude-code\<버전>\…\claude.exe`, 맥 `~/Library/Application Support/Claude…/claude-code/<버전>/…/claude.app`, 가장 높은 버전) — 그래서 데스크톱 앱만 써도 된다.
     - **안전장치**: 답에 모델을 부른 흔적(`num_turns`·비용 > 0)이 있으면 값을 버리고 `~/.cache/ai-usage/claude-usage-disabled`를 남긴다. 이 파일을 지우면 다시 묻는다. 파일을 쓸 수 없으면 현재 프로세스에서 조회를 멈추고 진단에 저장 실패 이유를 표시한다.
     - **기록**: 값이 바뀌었거나 실패했을 때만 `~/.cache/ai-usage/claude-usage.log` 에 계기(시작·활동·5분·새로고침)와 함께 한 줄. 오른쪽 클릭 메뉴에 「Claude /usage 확인 <시각>」과 실패 이유, `AIUsageStatus.exe --print` 에 결과·걸린 시간·쓴 claude 경로가 나온다.
     - **끄기**: Windows 는 레지스트리 `HKCU\Software\AIUsage` 의 `ClaudeUsage`(DWORD)=0, 맥은 `defaults write com.local.ai-usage-pet claudeUsage -bool false`. 두 판 모두 환경 변수 `AIUSAGE_CLAUDE_USAGE=0` 도 된다.
-    - 결과는 사람이 읽는 영어 문장(`Current session: 8% used · resets Nov 20, 3:10pm (Asia/Seoul)`)이라 Claude Code 업데이트로 바뀔 수 있다. 못 읽으면 「/usage 결과 형식을 읽지 못했습니다」로 알리고 나머지 두 출처만 쓴다.
+    - 결과는 사람이 읽는 영어 문장(`Current session: 8% used · resets Nov 20, 3:10pm (Asia/Seoul)`)이라 Claude Code 업데이트로 바뀔 수 있다. 2.1.347 부터는 `Current session: 37% used · 3h 16m of 5h · resets …` 처럼 사이에 칸이 더 붙는데, 맥 2.1·Windows 1.6.0 부터 그 칸을 건너뛰고 읽는다(그 전 판은 5시간·주간을 못 읽고 모델별 줄만 읽는다). 못 읽으면 「/usage 결과 형식을 읽지 못했습니다」로 알리고 나머지 두 출처만 쓴다.
   - **Claude Code 상태 표시줄**: 상태 표시줄이 받는 `rate_limits` 를 세션마다 `~/.cache/ai-usage/claude/<세션>.json` 에 남기고(맥은 앱의 `--statusline` 또는 `statusline.sh` 에서 그 옵션을 호출하는 한 줄, Windows 는 `AIUsageStatus.exe`), 창은 가장 최근 창(초기화 시각이 가장 늦은 것)에서 가장 많이 쓴 값을 쓴다. 초기화 시각이 있다. 다만 10분 안에 받은 `/usage` 값이 있으면, 같은 창에서 그보다 5포인트 넘게 높은 상태 표시줄 값은 낡은 값으로 빼고 쓴다(맥 2.0.1·Windows 1.5.1 부터). 한도가 예정보다 일찍 초기화돼도 서버가 주는 초기화 시각은 그대로라, 초기화 전 값이나 대화 없이 열린 세션이 다시 쓴 옛 값이 이겨 「1% 남음」에 멈추던 것을 막는다.
   - **Claude 데스크톱 앱 기록**: 데스크톱 앱이 사용량을 서버에서 받을 때마다 남기는 `plan-usage-history.json`(맥 `~/Library/Application Support/` 밑 `Claude-Data`·`Claude`·`Claude-3p` 와 그 하위 폴더, Windows 는 요즘 판(Microsoft Store 판 포함) `%LOCALAPPDATA%\Claude-Data\claude_<id>\`, 옛 판 `%APPDATA%\Claude\`). 데스크톱 앱을 쓰는 동안에만 쌓이고(4.5분에 한 번까지), 초기화 시각이 없다. 데스크톱 앱은 트레이(메뉴 막대) 아이콘을 오른쪽 클릭한 뒤 24시간 동안만 사용량을 계속 받고, 그 밖에는 앱을 켤 때 한 번만 받아 기록이 멈춘다 — 그럴 때 오른쪽 클릭 메뉴에 그렇게 알린다(맥은 1.8 부터). Claude Code 가 로그인한 조직(`~/.claude.json` 의 `oauthAccount.organizationUuid`)과 다른 계정의 기록은 쓰지 않는다. 상태 표시줄이 본 창이 그 기록 때도 열려 있었으면 그 초기화 시각을 이어 쓴다.
   - `/usage` 로 5분마다 묻기 때문에 claude.ai 웹·모바일에서 쓴 양도 5분 안에 반영된다(맥 1.7 이하는 Claude Code 도 데스크톱 앱도 한동안 안 쓰면 값이 멈춰 있었다).
@@ -67,8 +67,11 @@ ChatGPT 대화(웹·앱) 자체의 한도는 밖에서 읽을 방법이 없어 C
   - **계정**: agy 의 기록(`--log-file` 로 `~/.cache/ai-usage/gemini-agy.log` 에 받고 읽은 뒤 바로 지운다)에서 로그인한 이메일을 찾아 SHA-256 만 남긴다(이메일 자체는 남기지 않는다). 계정마다 기록·알림을 나누는 데만 쓴다. agy 자신의 기록 폴더(`~/.gemini/antigravity-cli/log`)에는 실행마다 파일이 쌓이지 않는다.
   - **안전장치**: 답에 모델을 부른 흔적(`num_turns`·`total_tokens` > 0)이 있으면 값을 버리고 `~/.cache/ai-usage/gemini-quota-disabled` 를 남긴다. 이 파일을 지우면 다시 묻는다. 오른쪽 클릭 메뉴 「자세히」에 「Antigravity /quota 확인 <시각>」과 실패 이유, `--print`(Windows `AIUsageStatus.exe --print`)에 결과·걸린 시간·쓴 agy 경로가 나온다.
   - `/quota` 의 JSON 도 공식 문서에 없는 형식이라 agy 업데이트로 바뀔 수 있다. 못 읽으면 「Antigravity 한도를 읽지 못했습니다」로 알린다.
+  - **agy 스스로 업데이트하지 않게**(맥 2.1·Windows 1.6.0 부터): agy 는 마지막 확인이 15분 넘었으면 실행될 때마다 뒤에서 업데이트 도우미(`agy --bg-updater`)를 띄우고, 그것이 새 콘솔로 `agy --version` 을 돌린다. Windows 에서 기본 터미널이 Windows Terminal 이면 그 콘솔이 터미널 창으로 넘어가 순간 반짝이며 초점을 가져갔다(15~20분마다). 그래서 `/quota` 를 물을 때는 환경 변수 `AGY_CLI_DISABLE_AUTO_UPDATE=true` 를 주고, 업데이트는 [CLI 자동 업데이트](#cli-자동-업데이트)가 쉬는 틈에 `agy update` 로 한다.
 
 규칙을 바꿀 때는 두 판을 같이 고친다: 맥 `mac/AIUsagePet.swift`, Windows `windows/Shared/Usage.cs`.
+
+**창 없이 띄우기(Windows 1.6.0 부터)**: claude·codex·agy(와 그 업데이트)는 화면에 없는 데스크톱(`AIUsageHidden`)에서 띄운다(`windows/Shared/HiddenProcess.cs`). 그 CLI 가 다시 띄우는 프로그램이 창을 만들어도 지금 화면에 나오지 않고 초점도 가져가지 못한다. 다만 새 콘솔이 Windows Terminal 로 넘어가는 것은 터미널이 제 화면에 열어서 이것으로 막지 못한다 — 그래서 위처럼 그런 것을 띄우는 자동 업데이트를 끈다. 데스크톱을 만들지 못하면 예전처럼(`CreateNoWindow`) 띄우고 `~\.cache\ai-usage\hidden-desktop.log` 에 남긴다. 시험: 환경 변수 `AIUSAGE_HIDDEN_DESKTOP=0` 이면 예전처럼.
 
 ## 한도 알림과 사용 추이
 
@@ -114,3 +117,16 @@ Windows 판은 Windows 에서도 올릴 수 있다(같은 검사·같은 순서,
 맥 판 빌드 확인은 Windows 에서도 된다: GitHub 의 맥 머신(Actions, 공개 저장소라 무료)이 [`.github/workflows/mac-build.yml`](.github/workflows/mac-build.yml) 로 컴파일하고, 설치 묶음 zip 과 창·세션 패널·메뉴 막대 게이지 캡처(예시 값)를 artifact `mac-build` 로 남긴다. `mac/`·`i18n/` 을 바꾼 push 마다 저절로 돌고, 손으로는 `gh workflow run mac-build.yml` → `gh run watch` → `gh run download -n mac-build`. 메뉴처럼 캡처되지 않는 화면은 맥에서 직접 봐야 한다.
 
 `release.sh` 는 커밋 안 한 변경이 있거나 push 전이거나, 같은 버전·더 낮은 버전이면 멈춘다. 앱은 버전이 높을 때만 바꾸므로 버전을 안 올리고 올리면 아무도 안 바뀐다. 시험할 때는 `AIUSAGE_UPDATE_FEED`(Releases 목록 주소)·`AIUSAGE_UPDATE_DELAY`(첫 확인까지 초)로 바꿀 수 있다. 맥은 터미널에서 `AIUsagePet --check-update`(보기만)·`--update`(바로 바꾸기)도 된다.
+
+## CLI 자동 업데이트
+
+맥 2.1·Windows 1.6.0 부터 앱이 값을 묻는 CLI 세 개도 알아서 최신으로 둔다 — Claude Code(`claude update`), Codex(`codex update`), Antigravity(`agy update`). Claude Code 는 `~/.claude.json` 의 `autoUpdates` 가 꺼져 있거나, 쓰는 동안 실행 파일이 잠겨 있으면(Windows) 스스로 업데이트하지 못해 몇 주씩 뒤처지기도 한다.
+
+- **언제**: 앱을 켠 뒤 10분, 그 뒤 도구마다 6시간마다 확인한다. Claude Code 는 거의 매일 새 판이 나와서 하루 몇 번이면 충분하고, 더 자주 보면 CLI 를 띄우는 횟수만 는다.
+- **쉬고 있을 때만**: 그 도구의 [세션](#보이는-것)이 하나라도 「작업 중」·「입력 필요」(또는 「알 수 없음」)면 미루고, 모두 끝난 채로 5분이 지나면 그때 한다. 도구마다 따로다(Claude 세션이 작업 중이어도 agy 는 업데이트한다). 그 도구에 값을 묻는 중이면 끝나길 기다리고, 업데이트하는 동안은 그 도구에 값을 묻지 않는다. 한 번에 하나씩.
+- **무엇을**: 값을 물을 때 쓰는 것과 같은 실행 파일 — 다만 앱 안에 든 것(Claude 데스크톱 앱이 품은 claude, ChatGPT·Codex 앱 안의 codex, Microsoft Store 판)은 그 앱이 업데이트하므로 건너뛴다. npm·Homebrew 로 깐 것은 각 CLI 의 `update` 가 그 패키지 관리자로 바꾼다.
+- **창 없이**: 값을 물을 때와 같이 보이지 않게 띄운다(Windows 는 [화면에 없는 데스크톱](#값의-출처두-판-공통)). 앞뒤로 `--version` 을 물어 바뀐 판을 적는다.
+- **기록**: `~/.cache/ai-usage/cli-update.log`(Windows `%USERPROFILE%\.cache\ai-usage\cli-update.log`)에 「Claude Code 2.1.329 → 2.1.347」「agy 최신 1.5.31」「Codex 실패(끝 코드 1): …」처럼 한 줄씩, 미루거나 건너뛸 때도 한 번씩. 메뉴 「설정」 → 「CLI 자동 업데이트」에 마우스를 올리면 도구마다 마지막 결과(없으면 다음 확인 시각)가 보인다.
+- **끄기**: 메뉴 「설정」 → 「CLI 자동 업데이트 (Claude·Codex·agy)」 체크를 끈다(맥 `defaults write com.local.ai-usage-pet cliAutoUpdate -bool false`, Windows 레지스트리 `HKCU\Software\AIUsage` 의 `CliAutoUpdate`(DWORD)=0). 끄면 값을 물을 때 CLI 스스로의 업데이트도 꺼 둔 채라, 손으로 업데이트해야 한다.
+- 시험: `AIUSAGE_CLI_UPDATE_DELAY`(첫 확인까지 초)·`AIUSAGE_CLI_IDLE`(쉬어야 하는 초).
+

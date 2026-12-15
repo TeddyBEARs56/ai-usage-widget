@@ -143,6 +143,10 @@
   "자동 (시스템 언어)": { "en": "Automatic (System Language)", "ja": "自動 (システムの言語)", "zh-Hans": "自动 (系统语言)" },
 
   "업데이트 확인 (지금 {0})": { "en": "Check for Updates (current {0})", "ja": "アップデートを確認 (現在 {0})", "zh-Hans": "检查更新 (当前 {0})" },
+  "CLI 자동 업데이트 (Claude·Codex·agy)": { "en": "Auto-update CLIs (Claude·Codex·agy)", "ja": "CLI の自動アップデート (Claude·Codex·agy)", "zh-Hans": "自动更新 CLI (Claude·Codex·agy)" },
+  "세션이 5분 넘게 쉬고 있을 때 6시간마다 확인합니다": { "en": "Checked every 6 hours, once that tool's sessions have been idle for 5 minutes", "ja": "そのツールのセッションが 5 分以上休んでいるときに 6 時間ごとに確認します", "zh-Hans": "每 6 小时检查一次，且仅在该工具的会话空闲 5 分钟以上时进行" },
+  "업데이트 중": { "en": "Updating", "ja": "アップデート中", "zh-Hans": "正在更新" },
+  "다음 확인 {0}": { "en": "Next check {0}", "ja": "次の確認 {0}", "zh-Hans": "下次检查 {0}" },
   "최신 버전입니다": { "en": "You're up to date", "ja": "最新バージョンです", "zh-Hans": "已是最新版本" },
   "지금 {0}": { "en": "Current {0}", "ja": "現在 {0}", "zh-Hans": "当前 {0}" },
   "· 올라온 최신 {0}": { "en": "· latest released {0}", "ja": "· 公開中の最新 {0}", "zh-Hans": "· 已发布最新 {0}" },

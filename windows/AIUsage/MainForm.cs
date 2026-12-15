@@ -194,6 +194,12 @@ sealed class MainForm : Form
     HashSet<string> measuredNames = new(StringComparer.Ordinal);
     bool fetching, updating, useRegion, askingUsage, askingGemini;
     Font? fontName, fontSmall, fontRow, fontPercent;
+    // CLI 자동 업데이트: 1분마다 때가 된 도구가 쉬고 있는지 본다. 업데이트하는 동안 그 도구에는 값을 묻지 않는다
+    readonly System.Windows.Forms.Timer cliTimer = new() { Interval = 60_000 };
+    readonly Dictionary<SessionTool, DateTimeOffset> cliDue = CliUpdate.Tools.ToDictionary(t => t, _ => DateTimeOffset.Now + CliUpdate.FirstDelay);
+    readonly Dictionary<SessionTool, DateTimeOffset> cliLastBusy = CliUpdate.Tools.ToDictionary(t => t, _ => DateTimeOffset.Now);
+    readonly HashSet<SessionTool> cliDeferLogged = [];
+    SessionTool? cliUpdating;
 
     int backgroundLevel = Settings.Read(Settings.Background);
     int windowPercent = Settings.Read(Settings.WindowSize);
@@ -286,6 +292,7 @@ sealed class MainForm : Form
             updateTimer.Interval = (int)Updater.Interval.TotalMilliseconds;  // 처음은 켠 뒤 1분, 그 뒤 6시간마다
             CheckForUpdate(manual: false);
         };
+        cliTimer.Tick += (_, _) => CheckCliUpdates();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
     }
@@ -316,6 +323,7 @@ sealed class MainForm : Form
         localTimer.Start();
         serverTimer.Start();
         updateTimer.Start();
+        cliTimer.Start();
         usageTimer.Start();
         taskbarTimer.Start();
         ReadSessions();
@@ -333,6 +341,7 @@ sealed class MainForm : Form
         localTimer.Dispose();
         serverTimer.Dispose();
         updateTimer.Dispose();
+        cliTimer.Dispose();
         usageTimer.Dispose();
         taskbarTimer.Dispose();
         DropGauge();
@@ -395,6 +404,65 @@ sealed class MainForm : Form
         }
     }
 
+    // MARK: CLI 자동 업데이트
+
+    /// 때가 됐고(켠 뒤 10분, 그 뒤 6시간마다) 그 도구의 세션이 5분째 쉬고 있으면 그 도구 하나를 업데이트한다(한 번에 하나씩)
+    async void CheckCliUpdates()
+    {
+        if (cliUpdating != null || !Settings.CliAutoUpdate) return;
+        var at = DateTimeOffset.Now;
+        foreach (var tool in CliUpdate.Tools)
+        {
+            if (at < cliDue[tool]) continue;
+            var (exe, skip) = CliUpdate.Target(tool);
+            if (exe is null)
+            {
+                if (cliDeferLogged.Add(tool)) CliUpdate.Log($"{CliUpdate.Name(tool)} 건너뜀: {skip}");
+                cliDue[tool] = at + CliUpdate.Interval;
+                continue;
+            }
+            if (at - cliLastBusy[tool] < CliUpdate.IdleFor)
+            {
+                if (cliDeferLogged.Add(tool)) CliUpdate.Log($"{CliUpdate.Name(tool)} 미룸: 작업 중이거나 입력을 기다리는 세션이 있음");
+                continue;
+            }
+            // 바로 그 도구에 값을 묻는 중이면 끝나길 기다린다(같은 실행 파일을 쓰는 동안 바꾸지 않게)
+            if (tool switch { SessionTool.Claude => askingUsage, SessionTool.Codex => fetching, _ => askingGemini }) continue;
+            cliUpdating = tool;
+            try
+            {
+                await Task.Run(() => CliUpdate.RunAsync(tool, exe));
+            }
+            finally
+            {
+                cliUpdating = null;
+                cliDue[tool] = DateTimeOffset.Now + CliUpdate.Interval;
+                cliDeferLogged.Remove(tool);
+            }
+            return;  // 다음 도구는 다음 확인(1분 뒤)에
+        }
+    }
+
+    /// 메뉴 풍선: 도구마다 마지막 결과(없으면 다음 확인 시각)와 기록 파일
+    string CliUpdateTip()
+    {
+        var lines = new List<string> { T("세션이 5분 넘게 쉬고 있을 때 6시간마다 확인합니다") };
+        lock (CliUpdate.LastResults)
+            foreach (var tool in CliUpdate.Tools)
+                lines.Add($"{CliUpdate.Name(tool)}: " + (cliUpdating == tool ? T("업데이트 중")
+                    : CliUpdate.LastResults.TryGetValue(tool, out var last) ? last : T("다음 확인 {0}", cliDue[tool].ToLocalTime().ToString("HH:mm"))));
+        lines.Add(CliUpdate.LogFile);
+        return string.Join("\n", lines);
+    }
+
+    /// 세션을 읽을 때마다: 도구마다 마지막으로 바빴던 때를 적는다
+    void NoteCliBusy()
+    {
+        var at = DateTimeOffset.Now;
+        foreach (var session in sessions)
+            if (CliUpdate.Busy(session)) cliLastBusy[session.Tool] = at;
+    }
+
     // MARK: 값
 
     void RefreshLocal()
@@ -420,7 +488,7 @@ sealed class MainForm : Form
     async void RefreshServer(bool retry = true)
     {
         AskGemini();
-        if (fetching || !showCodex) return;  // ChatGPT 칸을 껐으면 codex 를 띄우지 않는다
+        if (fetching || !showCodex || cliUpdating == SessionTool.Codex) return;  // ChatGPT 칸을 껐으면 codex 를 띄우지 않는다
         fetching = true;
         try
         {
@@ -458,7 +526,7 @@ sealed class MainForm : Form
     /// Antigravity `agy /quota` 로 Gemini 한도를 묻는다(5분마다·새로고침·켤 때). 로그인 전이면 묻지 않는다
     async void AskGemini()
     {
-        if (askingGemini || !showGemini || GeminiQuota.BlockedReason() != null) return;
+        if (askingGemini || !showGemini || cliUpdating == SessionTool.Gemini || GeminiQuota.BlockedReason() != null) return;
         askingGemini = true;
         try
         {
@@ -481,7 +549,7 @@ sealed class MainForm : Form
 
     async void AskClaudeUsage(string reason)
     {
-        if (askingUsage || !showClaude || ClaudeUsageCommand.DisabledReason() != null) return;
+        if (askingUsage || !showClaude || cliUpdating == SessionTool.Claude || ClaudeUsageCommand.DisabledReason() != null) return;
         askingUsage = true;
         usageAskedAt = DateTimeOffset.Now;
         activity.Take();
@@ -1052,6 +1120,7 @@ sealed class MainForm : Form
     {
         if (IsDisposed) return;
         sessions = sessionReader.Read(DateTimeOffset.Now);
+        NoteCliBusy();
         if (popup is { Visible: true }) popup.SetSessions(sessions, DateTimeOffset.Now, spin);
         UpdateSpin();
         FitSize();
@@ -1403,6 +1472,11 @@ sealed class MainForm : Form
         root.DropDownItems.Add(new ToolStripMenuItem(T("업데이트 확인 (지금 {0})", Updater.Current), null, (_, _) => CheckForUpdate(manual: true))
         {
             Enabled = !updating,
+        });
+        root.DropDownItems.Add(new ToolStripMenuItem(T("CLI 자동 업데이트 (Claude·Codex·agy)"), null, (_, _) => Settings.CliAutoUpdate = !Settings.CliAutoUpdate)
+        {
+            Checked = Settings.CliAutoUpdate,
+            ToolTipText = CliUpdateTip(),
         });
         return root;
     }
