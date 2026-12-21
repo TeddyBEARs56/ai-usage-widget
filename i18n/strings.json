@@ -371,6 +371,8 @@
   "추가 옵션": {"en": "More Options", "ja": "その他のオプション", "zh-Hans": "更多选项"},
   "잔량 부족 항목": {"en": "Also low", "ja": "残りわずか", "zh-Hans": "其他低余量项目"},
   "{0}% 사용": {"en": "{0}% used", "ja": "{0}% 使用", "zh-Hans": "已用 {0}%"},
+  "작업 표시줄 단추 표시": {"en":"Show taskbar button","ja":"タスクバーのボタンを表示","zh-Hans":"显示任务栏按钮"},
+  "단추를 숨기면 알림 영역 아이콘에서 설정을 열 수 있습니다.": {"en":"When the button is hidden, click the system tray icon to open Settings.","ja":"ボタンを非表示にしても通知領域のアイコンから設定を開けます。","zh-Hans":"隐藏按钮后，可以点击通知区域的图标打开设置。"},
   "설정창 모양": {"en": "Settings theme", "ja": "設定画面の外観", "zh-Hans": "设置窗口主题"},
   "시스템 설정 따르기": {"en": "Follow System", "ja": "システムに合わせる", "zh-Hans": "跟随系统"},
   "라이트 모드": {"en": "Light", "ja": "ライト", "zh-Hans": "浅色"},

@@ -8,11 +8,11 @@ namespace AIUsage;
 
 /// Codex 펫처럼 늘 다른 창 위에 떠 있는 작은 창. 눌러도 지금 쓰는 프로그램의 초점을 뺏지 않고,
 /// 작업 표시줄 단추로 켜고 끈다(오른쪽 클릭 → 창 닫기).
-sealed class MainForm : Form
+sealed partial class MainForm : Form
 {
     // 96 DPI 기준 픽셀. S() 로 화면 배율을 곱한다.
     const int BaseWidth = 300, PadX = 12, PadY = 10, HeaderH = 18, RowH = 16, Gap = 5, SectionGap = 9;
-    const int PercentW = 72, ResetW = 82, ColGap = 8, BarH = 5, DotSize = 8;
+    const int PercentW = 72, ResetW = 82, ColGap = 8, BarH = 5, DotSize = 14;
     /// 「5시간」「주간」 칸 너비 — 영어(Weekly)는 조금 넓게
     static int LabelW => L10n.Current == "en" ? 44 : 34;
     const TextFormatFlags TextFlags = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix;
@@ -243,7 +243,7 @@ sealed class MainForm : Form
         this.afterInstall = afterInstall;
         Text = T("AI 사용량");
         FormBorderStyle = FormBorderStyle.None;
-        ShowInTaskbar = true;
+        ShowInTaskbar = Settings.Read(Design.Button) == 1;
         TopMost = true;
         MaximizeBox = false;
         StartPosition = FormStartPosition.Manual;
@@ -252,7 +252,14 @@ sealed class MainForm : Form
         DoubleBuffered = true;
         if (Installer.LoadIcon() is { } icon) Icon = icon;
         notification.Icon = Icon ?? SystemIcons.Application;
-        balloons = new BalloonPresenter(visible => notification.Visible = visible,
+        notification.Text = Text;
+        notification.MouseClick += (_,e) =>
+        {
+            if (e.Button == MouseButtons.Left) OpenSettings();
+            if (e.Button == MouseButtons.Right) ShowMenuAt(Cursor.Position);
+        };
+        notification.Visible = NeedsTray;
+        balloons = new BalloonPresenter(visible => notification.Visible = visible || NeedsTray,
             notice => notification.ShowBalloonTip(10_000,notice.Title,notice.Body ?? " ",ToolTipIcon.Info));
         notification.BalloonTipClosed += (_,_) => EndBalloon();
         balloonTimer.Tick += (_,_) => EndBalloon();
@@ -302,7 +309,7 @@ sealed class MainForm : Form
         get
         {
             var cp = base.CreateParams;
-            cp.ExStyle |= 0x08000000 | 0x00040000;  // WS_EX_NOACTIVATE(초점 안 뺏음) | WS_EX_APPWINDOW(작업 표시줄 단추)
+            cp.ExStyle |= 0x08000000 | (ShowInTaskbar ? 0x00040000 : 0x80);  // WS_EX_NOACTIVATE(초점 안 뺏음) | WS_EX_APPWINDOW(작업 표시줄 단추)
             if (backgroundLevel != 0) cp.ExStyle |= 0x00080000; // WS_EX_LAYERED
             cp.ClassStyle |= 0x00020000;            // CS_DROPSHADOW(그림자)
             return cp;
@@ -351,7 +358,7 @@ sealed class MainForm : Form
         popup?.Dispose();
         rightTimer.Dispose();
         activity.Dispose();
-        balloonTimer.Dispose(); notification.Dispose(); trend?.Close();
+        preferences?.Close(); balloonTimer.Dispose(); notification.Dispose(); trend?.Close();
         foreach (var font in new[] { fontName, fontSmall, fontRow, fontPercent }) font?.Dispose();
         base.OnFormClosed(e);
     }
@@ -819,6 +826,7 @@ sealed class MainForm : Form
     /// gauge: 작업 표시줄 게이지에도 새 값을 넘긴다(고리만 돌릴 때는 넘기지 않는다)
     void Redraw(bool gauge = true)
     {
+        preferences?.UpdatePreview();
         if (gauge) PushGauge();
         if (!IsHandleCreated || IsDisposed || anchor == null || fontName == null || WindowState == FormWindowState.Minimized) return;
         if (backgroundLevel != 0)
@@ -895,8 +903,8 @@ sealed class MainForm : Form
         headerHits.Add((new Rectangle(0, top, Width, header), snap == claudeSnap ? "claude" : snap == geminiSnap ? "gemini" : "codex"));
         int headRight = right - Content(Caret) - Content(6);
         DrawCaret(g, right - Content(Caret), top, header, folded);
-        using (var brush = new SolidBrush(dot))
-            g.FillEllipse(brush, left, top + (header - Content(DotSize)) / 2f, Content(DotSize), Content(DotSize));
+        Design.Mark(g, snap == claudeSnap ? Pane.Claude : snap == geminiSnap ? Pane.Gemini : Pane.Codex,
+            left, top + (header - Content(DotSize)) / 2f, Content(DotSize), false);
         var x = left + Content(DotSize) + Content(6);
         var nameWidth = MeasureText(g, name, fontName!);
         DrawText(g, name, fontName!, new Rectangle(x, top, nameWidth, header), Palette.Text, TextFlags);
@@ -918,8 +926,7 @@ sealed class MainForm : Form
             DrawText(g, $"{leftPercent}%", fontPercent!, new Rectangle(headRight - percentWidth, top, percentWidth, header), tint, TextFlags | TextFormatFlags.Right);
             int barWidth = Math.Max(Content(10), headRight - percentWidth - Content(8) - barX);
             float barY = top + (header - Content(BarH)) / 2f;
-            using (var track = new SolidBrush(Palette.Track)) FillCapsule(g, track, barX, barY, barWidth, Content(BarH));
-            using (var fill = new SolidBrush(tint)) FillCapsule(g, fill, barX, barY, Math.Max(Content(3), barWidth * leftPercent / 100f), Content(BarH));
+            Design.Quota(g, widgetBar, new RectangleF(barX,barY,barWidth,Content(BarH)),leftPercent,tint,Palette.Track);
             return top + header;
         }
         x += nameWidth + Content(6);
@@ -993,8 +1000,7 @@ sealed class MainForm : Form
         int resetX = right - resetWidth, percentX = resetX - Content(ColGap) - percentWidth;
         int barX = left + labelWidth + Content(ColGap), barWidth = Math.Max(Content(10), percentX - Content(ColGap) - barX);
         float barY = y + (height - Content(BarH)) / 2f;
-        using (var track = new SolidBrush(Palette.Track)) FillCapsule(g, track, barX, barY, barWidth, Content(BarH));
-        using (var fill = new SolidBrush(tint)) FillCapsule(g, fill, barX, barY, Math.Max(Content(3), barWidth * leftPercent / 100f), Content(BarH));
+        Design.Quota(g, widgetBar, new RectangleF(barX,barY,barWidth,Content(BarH)),leftPercent,tint,Palette.Track);
 
         DrawText(g, T("{0}% 남음", leftPercent), fontPercent!, new Rectangle(percentX, y, percentWidth, height), tint,
                               TextFlags | TextFormatFlags.Right);
@@ -1005,7 +1011,7 @@ sealed class MainForm : Form
                               TextFlags | TextFormatFlags.Right);
     }
 
-    static void FillCapsule(Graphics g, Brush brush, float x, float y, float width, float height)
+    internal static void FillCapsule(Graphics g, Brush brush, float x, float y, float width, float height)
     {
         width = Math.Max(width, height);
         using var path = new GraphicsPath();
@@ -1088,20 +1094,39 @@ sealed class MainForm : Form
     /// 지금 값을 게이지에 넘긴다. 그리지 못했으면 이유
     string? PushGauge() => gauge is { IsHandleCreated: true } g ? g.SetData(GaugeGroups(), taskbarSize, showSessions ? sessions.Count(s => s.State == SessionState.Waiting) : 0) : null;
 
-    /// 「칸 순서」대로 회사마다 색 점 하나와 원들(5시간·주간·모델별)
-    List<TaskbarGauge.Group> GaugeGroups() => Panes.Select(pane =>
+    int widgetBar = Settings.Read(Design.Bar);
+    bool NeedsTray => displayMode == 2 || !ShowInTaskbar;
+    Pane[] GaugePanes
     {
-        var (name, snap, dot) = pane switch
+        get
         {
-            Pane.Codex => ("ChatGPT", codexSnap, Palette.ChatGPT),
-            Pane.Gemini => ("Gemini", geminiSnap, Palette.Gemini),
-            _ => ("Claude", claudeSnap, Palette.Claude),
-        };
-        var rings = snap.VisibleWindows(showModels).Select(w => new TaskbarGauge.Ring(
-            $"{name} · " + T("{0} {1}% 남음 · 초기화 {2}", w.Label, w.LeftPercent(now), w.ResetsAt is { } r ? Fmt.FullTime(r) : "-"),
-            w.LeftPercent(now))).ToList();
+            var active = Panes;
+            var shown = active.Where(p => Settings.Read(Design.Hide(p)) == 0).ToArray();
+            return shown.Length > 0 ? shown : active.Take(1).ToArray();
+        }
+    }
+
+    ProviderSnapshot SnapshotFor(Pane pane) => pane switch
+    {
+        Pane.Codex => codexSnap, Pane.Gemini => geminiSnap, _ => claudeSnap
+    };
+
+    List<TaskbarGauge.Group> GaugeGroups() => GaugePanes.Select(pane =>
+    {
+        var snap = SnapshotFor(pane);
+        var name = pane.ToString();
+        var items = snap.VisibleWindows(showModels).ToList();
+        var all = Settings.Read(Design.All) == 1;
+        var pin = Settings.Pin(pane);
+        var selected = items.FirstOrDefault(w => Design.Id(w) == pin) ?? items.MinBy(w => w.LeftPercent(now));
+        var lows = items.Where(w => w != selected && w.LeftPercent(now) <= 10).ToList();
+        var warning = !all && lows.Count > 0 && Settings.Read(Design.Warn) == 1;
+        var extra = warning ? "\n" + T("잔량 부족 항목") + " · " + string.Join(", ",lows.Select(w => $"{w.Label} {w.LeftPercent(now)}%")) : "";
+        var rings = items.Where(w => all || w == selected).Select(w => new TaskbarGauge.Ring(
+            $"{name} · " + T("{0} {1}% 남음 · 초기화 {2}", w.Label, w.LeftPercent(now), w.ResetsAt is { } r ? Fmt.FullTime(r) : "-") + extra,
+            w.LeftPercent(now), Design.Short(w), warning)).ToList();
         if (rings.Count == 0) rings.Add(new TaskbarGauge.Ring($"{name} · {snap.Message ?? T("값이 없습니다")}", null));
-        return new TaskbarGauge.Group(dot, rings);
+        return new TaskbarGauge.Group(pane, rings);
     }).ToList();
 
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
@@ -1276,7 +1301,7 @@ sealed class MainForm : Form
             if (e.Item is not ToolStripMenuItem { HasDropDownItems: true, Tag: string value } item || e.Text != item.Text) return;
             var size = TextRenderer.MeasureText(e.Graphics, value, e.TextFont, Size.Empty, TextFormatFlags.NoPadding);
             // 항목의 Width 는 메뉴보다 넓게 잡힐 수 있어, 보이는 메뉴 폭에서 화살표 자리를 뺀 곳에 맞춘다
-            int right = e.ToolStrip.Width - item.Bounds.X - (int)(item.Height * 1.5);
+            int right = (e.ToolStrip?.Width ?? item.Width) - item.Bounds.X - (int)(item.Height * 1.5);
             var rect = new Rectangle(right - size.Width, e.TextRectangle.Top, size.Width, e.TextRectangle.Height);
             TextRenderer.DrawText(e.Graphics, value, e.TextFont, rect, SystemColors.GrayText,
                 TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
@@ -1344,6 +1369,7 @@ sealed class MainForm : Form
         menu.Items.Add(T("지금 새로고침"), null, (_, _) => RefreshAll());
         menu.Items.Add(T("사용 추이…"), null, (_, _) => OpenTrend());
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(T("설정…"), null, (_, _) => OpenSettings());
         menu.Items.Add(ViewMenu());
         menu.Items.Add(AppearanceMenu());
         menu.Items.Add(AlertsMenu());
@@ -1411,7 +1437,7 @@ sealed class MainForm : Form
     /// 모양: 표시 방식, 그리고 지금 모드에 맞는 것만(작업 표시줄이면 크기, 떠 있는 창이면 투명도·창 크기·글자 크기)
     ToolStripMenuItem AppearanceMenu()
     {
-        var root = Group(T("모양"), displayMode == 1 ? T("작업 표시줄") : T("떠 있는 창"));
+        var root = Group(T("모양"), displayMode == 2 ? T("상태 아이콘만 표시") : displayMode == 1 ? T("작업 표시줄") : T("떠 있는 창"));
         void Radio(ToolStripItemCollection items, Settings.PetSetting setting, string[] labels, int current)
         {
             for (int i = 0; i < labels.Length; i++)
@@ -1428,7 +1454,7 @@ sealed class MainForm : Form
             root.DropDownItems.Add(item);
         }
         root.DropDownItems.Add(new ToolStripMenuItem(T("표시 방식")) { Enabled = false });
-        Radio(root.DropDownItems, Settings.DisplayMode, [T("떠 있는 창"), T("작업 표시줄 (간단 모드)")], displayMode);
+        Radio(root.DropDownItems, Settings.DisplayMode, [T("떠 있는 창"), T("작업 표시줄 (간단 모드)"), T("상태 아이콘만 표시")], displayMode);
         root.DropDownItems.Add(new ToolStripSeparator());
         string[] sizes = [T("작게"), T("보통"), T("크게"), T("아주 크게")];
         if (displayMode == 1)
@@ -1487,6 +1513,7 @@ sealed class MainForm : Form
         {
             if (value == displayMode) return;
             displayMode = Settings.Save(setting, value, displayMode);
+            notification.Visible = NeedsTray || balloons.Busy;
             taskbarFailures = 0;
             SyncTaskbar();
             return;
@@ -1556,7 +1583,7 @@ sealed class MainForm : Form
         {
             return;
         }
-        Text = T("AI 사용량");
+        notification.Text = Text = T("AI 사용량");
         MeasureColumns(force: true);
         RefreshAll();  // 값에 붙은 안내 글도 새 언어로 다시 만든다
     }

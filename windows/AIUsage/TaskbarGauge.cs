@@ -14,12 +14,12 @@ namespace AIUsage;
 sealed class TaskbarGauge : Form
 {
     /// 원 하나: 마우스를 올리면 보일 글과 남은 %(값이 없으면 null)
-    public readonly record struct Ring(string Tip, int? Left);
+    public readonly record struct Ring(string Tip, int? Left, string Label = "", bool Warning = false);
     /// 회사 하나: 앞의 색 점과 원들
-    public readonly record struct Group(Color Dot, IReadOnlyList<Ring> Rings);
+    public readonly record struct Group(Pane Provider, IReadOnlyList<Ring> Rings);
 
     // 96 DPI 기준 픽셀. RingSize 는 「크게」의 원 지름(작업 표시줄 높이 48 에서 위아래 3씩 남김), 「작게」는 그 75%
-    const int RingSize = 42, Pad = 6, TrayGap = 6;
+    const int TrayGap = 6;
 
     public IntPtr Taskbar { get; }
     /// 오른쪽 두 번 클릭: 떠 있는 창으로 바꾼다
@@ -190,110 +190,28 @@ sealed class TaskbarGauge : Form
 
     // MARK: 그리기
 
-    static Color Status(int left, bool light) => !light ? Palette.Status(left)
-        : left >= 50 ? Color.FromArgb(0x1F, 0x9D, 0x47) : left >= 20 ? Color.FromArgb(0xB8, 0x86, 0x00) : Color.FromArgb(0xD9, 0x2D, 0x20);
-
     string? Render()
     {
         if (!IsHandleCreated) return null;
         var env = Surroundings();
         drawnFor = env;
-        double unit = env.Dpi / 96.0;
-        int px(double v) => (int)Math.Round(v * unit);
-        int ring = Math.Max(px(16), Math.Min((int)Math.Round(RingSize * unit * sizePercent / 100), env.BarHeight - px(6)));
-        int pad = px(Pad), gap = Math.Max(2, (int)Math.Round(ring * 0.22)), dot = Math.Max(4, (int)Math.Round(ring * 0.2));
-        int separator = Math.Max(1, px(1)), stroke = Math.Max(2, (int)Math.Round(ring * 0.1));
-        int height = Math.Min(env.BarHeight, ring + pad * 2);
-
-        // 자리: 점·원·원 | 점·원
+        if (env.BarHeight < 1) return Conceal(T("작업 표시줄을 찾지 못했습니다"));
+        float scale = Math.Min(env.Dpi / 96f * sizePercent / 100, env.BarHeight / 30f);
+        var strip = new GaugeStrip(groups, waiting, scale, Settings.Read(Design.Style), Settings.Read(Design.Meter));
         hits.Clear();
-        var layout = new List<(int X, Color Color, string? Kind, Ring Ring)>();  // Kind: "badge" / "dot" / "sep" / null(원)
-        int x = pad;
-        int badge = Math.Max(px(10), (int)Math.Round(ring * 0.5));
-        if (waiting > 0)  // 입력이 필요한 세션이 있으면 맨 앞에 주황 「!」
-        {
-            layout.Add((x, Palette.Waiting, "badge", default));
-            hits.Add((new Rectangle(x, (height - badge) / 2, badge, badge), T("입력이 필요한 세션 {0}개", waiting)));
-            x += badge + gap;
-        }
-        foreach (var group in groups)
-        {
-            if (layout.Count > 0 && layout[^1].Kind != "badge")
-            {
-                x += gap;
-                layout.Add((x, Color.Empty, "sep", default));
-                x += separator + gap;
-            }
-            layout.Add((x, group.Dot, "dot", default));
-            x += dot + gap;
-            for (int i = 0; i < group.Rings.Count; i++)
-            {
-                if (i > 0) x += gap;
-                layout.Add((x, Color.Empty, null, group.Rings[i]));
-                hits.Add((new Rectangle(x, (height - ring) / 2, ring, ring), group.Rings[i].Tip));
-                x += ring;
-            }
-        }
-        var size = new Size(Math.Max(x + pad, pad * 2 + ring), height);
+        hits.AddRange(strip.Hits);
+        var size = strip.Size;
         if (Size != size) Size = size;
-
-        var text = env.Light ? Color.FromArgb(0x1E, 0x1E, 0x20) : Palette.Text;
-        var track = env.Light ? Color.FromArgb(45, 0, 0, 0) : Color.FromArgb(60, 255, 255, 255);
         var ok = LayeredSurface.Present(Handle, size, new Point(0, 0), 1, g =>
         {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            // 알파 1: 눈에 안 보이지만 빈 곳도 마우스를 받는다(알파 0 은 클릭이 뒤로 빠진다)
-            // (FillRectangle 은 안티앨리어싱 때문에 가장자리가 반만 칠해져 알파 0 이 된다)
             g.Clear(Color.FromArgb(1, 0, 0, 0));
             if (hovering)
             {
                 using var wash = new SolidBrush(env.Light ? Color.FromArgb(18, 0, 0, 0) : Color.FromArgb(22, 255, 255, 255));
-                using var path = Rounded(new RectangleF(1, 1, size.Width - 2, size.Height - 2), px(5));
+                using var path = Rounded(new RectangleF(1, 1, size.Width - 2, size.Height - 2), 5*scale);
                 g.FillPath(wash, path);
             }
-            float mid = height / 2f;
-            foreach (var (left, color, kind, item) in layout)
-            {
-                if (kind == "badge")
-                {
-                    using var brush = new SolidBrush(color);
-                    g.FillEllipse(brush, left, mid - badge / 2f, badge, badge);
-                    using var font = new Font("Segoe UI", badge * 0.72f, FontStyle.Bold, GraphicsUnit.Pixel);
-                    using var format = new StringFormat(StringFormat.GenericTypographic)
-                        { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                    using var ink = new SolidBrush(Palette.Background);
-                    g.DrawString("!", font, ink, new RectangleF(left, mid - badge / 2f, badge, badge), format);
-                }
-                else if (kind == "sep")
-                {
-                    using var pen = new SolidBrush(track);
-                    g.FillRectangle(pen, left, mid - ring * 0.3f, separator, ring * 0.6f);
-                }
-                else if (kind == "dot")
-                {
-                    using var brush = new SolidBrush(color);
-                    g.FillEllipse(brush, left, mid - dot / 2f, dot, dot);
-                }
-                else
-                {
-                    var box = new RectangleF(left + stroke / 2f, mid - ring / 2f + stroke / 2f, ring - stroke, ring - stroke);
-                    using (var pen = new Pen(track, stroke)) g.DrawEllipse(pen, box);
-                    if (item.Left is int value && value > 0)
-                    {
-                        using var pen = new Pen(Status(value, env.Light), stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                        g.DrawArc(pen, box, -90, 360f * Math.Min(100, value) / 100f);
-                    }
-                    var label = item.Left?.ToString() ?? "–";
-                    float fontPx = ring * 0.36f * (label.Length >= 3 ? 0.8f : 1f);
-                    using var font = new Font("Segoe UI", Math.Max(6f, fontPx), FontStyle.Bold, GraphicsUnit.Pixel);
-                    using var format = new StringFormat(StringFormat.GenericTypographic)
-                        { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                    format.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
-                    using var brush = new SolidBrush(text);
-                    g.DrawString(label, font, brush, new RectangleF(left, mid - ring / 2f, ring, ring), format);
-                }
-            }
+            strip.Paint(g, env.Light);
         });
         if (!ok) return Conceal(broken = T("작업 표시줄에 그리지 못했습니다") + $" ({LayeredSurface.LastFailure})");
         if (hover >= hits.Count) Hover(null);

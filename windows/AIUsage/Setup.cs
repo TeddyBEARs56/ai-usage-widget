@@ -145,7 +145,7 @@ static class Settings
     public static readonly PetSetting ShowModelLimits = new("ShowModelLimits", 1, [0, 1]);
     public static readonly PetSetting ModelLimitAlerts = new("ModelLimitAlerts", 0, [0, 1]);
     /// 0 떠 있는 창, 1 작업 표시줄(간단 모드)
-    public static readonly PetSetting DisplayMode = new("DisplayMode", 0, [0, 1]);
+    public static readonly PetSetting DisplayMode = new("DisplayMode", 0, [0, 1, 2]);
     /// 작업 표시줄 간단 모드의 크기: 75 작게, 100 크게
     public static readonly PetSetting TaskbarSize = new("TaskbarSize", 100, [75, 100]);
     /// 떠 있는 창 맨 위 세션 칸과 작업 표시줄의 「!」(1 보임)
@@ -211,6 +211,21 @@ static class Settings
         {
             return TryRead(setting, out int stored) ? stored : previous;
         }
+    }
+
+    public static string Pin(Pane pane, string? value = null)
+    {
+        try
+        {
+            if (value != null)
+            {
+                using var write = Registry.CurrentUser.CreateSubKey(Key);
+                write.SetValue("Pin" + pane, value);
+            }
+            using var key = Registry.CurrentUser.OpenSubKey(Key);
+            return key?.GetValue("Pin" + pane) as string ?? "";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return ""; }
     }
 
     public static void ClearPosition()

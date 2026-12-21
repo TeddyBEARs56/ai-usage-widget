@@ -1,0 +1,33 @@
+name: windows-ui
+on:
+  push:
+    branches: [main, windows/settings-1.7]
+    paths: ["windows/**", "i18n/**", "mac/Artwork/OpenAI.png", ".github/workflows/windows-ui.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Build Windows app
+        run: ./windows/build.ps1
+      - name: Check settings and gauges with sample data
+        run: |
+          $env:AIUSAGE_HOME = "$env:RUNNER_TEMP\sample"
+          Copy-Item windows/tests/Smoke.cs windows/AIUsage/Smoke.cs
+          dotnet build windows/AIUsage -c Release -p:StartupObject=AIUsage.MainForm -o smoke
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $proc = Start-Process -FilePath .\smoke\AIUsage.exe -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Smoke test failed $($proc.ExitCode)" }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-settings
+          path: shots/
+          if-no-files-found: error
+          retention-days: 7
