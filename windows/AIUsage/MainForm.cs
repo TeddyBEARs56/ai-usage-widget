@@ -1655,6 +1655,12 @@ static class Palette
     public static readonly Color Done = Color.FromArgb(0x30, 0xD1, 0x58);
 
     /// 맥판과 같은 기준: 50% 이상 초록, 20% 이상 노랑, 그 아래 빨강
-    public static Color Status(int left) => left >= 50 ? Color.FromArgb(0x30, 0xD1, 0x58)
-        : left >= 20 ? Color.FromArgb(0xFF, 0xD6, 0x0A) : Color.FromArgb(0xFF, 0x45, 0x3A);
+    public static Color Status(int left, bool light = false)
+    {
+        if (left < 20) return light ? Color.Firebrick : Color.FromArgb(0xFF, 0x45, 0x3A);
+        if (left < 50) return light ? Color.FromArgb(149, 91, 0) : Color.FromArgb(0xFF, 0xD6, 0x0A);
+        int t = Math.Min(left, 100) - 50;
+        return light ? Color.FromArgb(86 - 68*t/50, 102 + 14*t/50, 27)
+                     : Color.FromArgb(180 - 107*t/50, 215 + 8*t/50, 99 - 17*t/50);
+    }
 }

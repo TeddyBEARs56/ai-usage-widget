@@ -2288,8 +2288,12 @@ func describeSessions(_ sessions: [AgentSession], now: Date) -> String {
 }
 
 /// 상태 표시줄과 같은 기준: 50% 이상 초록, 20% 이상 노랑, 그 아래 빨강
-func statusColor(_ left: Int) -> Color {
-    if left >= 50 { return Color(red:0.38,green:0.87,blue:0.76) }
+func statusColor(_ left: Int, light: Bool = false) -> Color {
+    if left >= 50 {
+        let t = Double(min(left, 100) - 50) / 50
+        if light { return Color(red: (86 - 68*t)/255, green: (102 + 14*t)/255, blue: 27/255) }
+        return Color(red: (180 - 107*t)/255, green: (215 + 8*t)/255, blue: (99 - 17*t)/255)
+    }
     if left >= 20 { return Color(red:1,green:0.80,blue:0.45) }
     return Color(red:1,green:0.55,blue:0.58)
 }

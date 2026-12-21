@@ -9,7 +9,7 @@
     <RootNamespace>AIUsage</RootNamespace>
     <AssemblyName>AIUsageStatus</AssemblyName>
     <Product>AI 사용량</Product>
-    <Version>1.7.0</Version>
+    <Version>1.7.1</Version>
     <InvariantGlobalization>false</InvariantGlobalization>
     <SatelliteResourceLanguages>ko</SatelliteResourceLanguages>
   </PropertyGroup>

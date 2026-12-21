@@ -1,7 +1,7 @@
 name: windows-ui
 on:
   push:
-    branches: [main, windows/settings-1.7]
+    branches: [main, windows/visual-refresh]
     paths: ["windows/**", "i18n/**", "mac/Artwork/OpenAI.png", ".github/workflows/windows-ui.yml"]
   workflow_dispatch:
 permissions:

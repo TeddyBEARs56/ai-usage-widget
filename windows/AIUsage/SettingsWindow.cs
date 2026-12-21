@@ -23,7 +23,7 @@ sealed partial class MainForm
         preferences?.Activate();
     }
 
-    sealed class SettingsWindow : Form
+    sealed partial class SettingsWindow : Form
     {
         readonly MainForm app;
         readonly Panel nav = new(), page = new() { AutoScroll = true };
@@ -38,18 +38,38 @@ sealed partial class MainForm
         [DllImport("dwmapi.dll")]
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
+        [DllImport("user32.dll")] static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l);
+        void DragTitle(object? sender, MouseEventArgs e)
+        {
+            if (e.Button != MouseButtons.Left || PointToClient(Cursor.Position).Y > D(75)) return;
+            ReleaseCapture();
+            SendMessage(Handle, 0xA1, 2, 0);
+        }
         public SettingsWindow(MainForm app)
         {
             this.app = app;
             Icon = app.Icon;
             Font = new Font("Segoe UI", 10);
             heading = new Font(Font, FontStyle.Bold);
-            title = new Font(Font.FontFamily, 16, FontStyle.Bold);
+            title = new Font(Font.FontFamily, 17, FontStyle.Bold);
             AutoScaleMode = AutoScaleMode.None;
             StartPosition = FormStartPosition.CenterScreen;
-            FormBorderStyle = FormBorderStyle.FixedSingle;
+            FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
             Controls.AddRange([nav, page]);
+            KeyPreview = true;
+            KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+            nav.MouseDown += DragTitle;
+            page.MouseDown += DragTitle;
+            nav.Paint += (_, e) =>
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Box(g, new RectangleF(D(21), D(26), D(36), D(36)), D(11), Hex(0x6958F2));
+                for (int i = 0; i < 3; i++)
+                    Box(g, new RectangleF(D(29 + 7 * i), D(45 - i * 5), D(5), D(9 + 5 * i)), D(2), Color.White);
+            };
             Load += (_, _) => { Rebuild(); CenterToScreen(); systemTimer.Start(); };
             DpiChanged += (_, _) => BeginInvoke(Rebuild);
             systemTimer.Tick += (_, _) => { if (dark != IsDark()) Rebuild(); };
@@ -101,22 +121,20 @@ sealed partial class MainForm
                 UseMnemonic = false,
                 AutoEllipsis = true
             }, x, top, width, height, side);
-        Button Btn(string label, int x, int top, int width, Action run, bool selected = false, bool side = false, int height = 34)
+        Tile Btn(string label, int x, int top, int width, Action run, bool selected = false, bool side = false, int height = 34)
         {
-            var b = Add(new Button
+            var b = Add(new Tile(this)
             {
                 Text = label,
+                Selected = selected,
+                Side = side,
                 FlatStyle = FlatStyle.Flat,
-                UseMnemonic = false,
-                AutoEllipsis = true,
-                BackColor = selected ? active : side ? nav.BackColor : surface,
-                ForeColor = selected ? (dark ? Color.White : Color.MidnightBlue) : ForeColor,
-                TextAlign = side ? ContentAlignment.MiddleLeft : ContentAlignment.MiddleCenter,
                 Cursor = Cursors.Hand,
-                Font = selected ? heading : Font
+                Font = selected ? heading : Font,
+                UseMnemonic = false
             }, x, top, width, height, side);
             b.FlatAppearance.BorderSize = 0;
-            b.Click += (_, _) => Change(run);
+            b.Click += (_, _) => { if (!b.Picker) { if (b.Quiet && b.Symbol == 10) run(); else Change(run); } };
             help.SetToolTip(b, label);
             return b;
         }
@@ -126,70 +144,75 @@ sealed partial class MainForm
             int h = Math.Max(34, (int)Math.Ceiling(TextRenderer.MeasureText(label, Font, new Size(D(600), 9999), TextFormatFlags.WordBreak).Height * 96.0 / DeviceDpi) + 10);
             LabelAt(label, 24, y, 608, h).ForeColor = secondary; y += h + 6;
         }
-        void Toggle(string label, bool on, Action act, bool enabled = true)
+        Switch Toggle(string label, bool on, Action act, bool enabled = true)
         {
-            var box = Add(new CheckBox { Text = label, Checked = on, Enabled = enabled, AutoEllipsis = true, UseMnemonic = false }, 24, y, 606, 34);
+            var box = Add(new Switch(this) { Cursor = Cursors.Hand, Text = label, Checked = on, Enabled = enabled, AutoEllipsis = true, UseMnemonic = false }, 24, y, 606, 34);
             box.Click += (_, _) => Change(act);
-            y += 38;
+            y += 46;
+            return box;
         }
         void Options(string[] names, int chosen, Action<int> run, int columns = 0, bool bars = false)
         {
             if (columns == 0) columns = names.Length;
-            int stride = 612 / columns, h = bars ? 64 : 40;
+            bool modes = current == 0;
+            int stride = 616 / columns, h = bars ? 78 : modes ? 84 : 46;
             for (int i = 0; i < names.Length; i++)
             {
                 int k = i;
-                var btn = Btn(names[k], 24 + (k % columns) * stride, y + (k / columns) * h, stride - 4, () => run(k), k == chosen, false, h - 5);
-                if (!bars) continue;
-                btn.TextAlign = ContentAlignment.BottomCenter;
-                btn.Paint += (_, e) =>
-                {
-                    e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                    Design.Quota(e.Graphics, k, new RectangleF(D(14), D(16), btn.Width - D(28), D(6)), 64,
-                        dark ? Color.FromArgb(173, 184, 255) : Color.FromArgb(73, 88, 190), Color.FromArgb(50, ForeColor));
-                };
+                var btn = Btn(names[k], 24 + (k % columns) * stride, y + (k / columns) * h, stride - (bars || modes ? 10 : 6), () => run(k), k == chosen, false, h - 8);
+                if (bars) btn.Bar = k;
+                else if (modes) btn.Symbol = new[] { 16, 1, 17 }[k];
+                else btn.Segment = true;
             }
             y += h * ((names.Length + columns - 1) / columns) + 8;
         }
         void Choose(string label, string[] names, int selected, Action<int> run, bool enabled = true)
         {
             LabelAt(label, 24, y, 275, 34);
-            var list = Add(new ComboBox
+            var b = Btn(names[Math.Max(0, selected)], 304, y, 326, () => { }, false, false, 38);
+            b.Picker = true;
+            b.Enabled = enabled;
+            b.AccessibleName = label + " " + b.Text;
+            var menu = new ContextMenuStrip { BackColor = surface, ForeColor = ForeColor, Font = Font, ShowImageMargin = false, ShowCheckMargin = false };
+            b.Disposed += (_, _) => menu.Dispose();
+            for (int i = 0; i < names.Length; i++)
             {
-                DropDownStyle = ComboBoxStyle.DropDownList,
-                FlatStyle = FlatStyle.Flat,
-                Enabled = enabled,
-                BackColor = surface,
-                ForeColor = ForeColor,
-                DropDownWidth = D(330)
-            }, 304, y + 3, 326, 32);
-            list.DrawMode = DrawMode.OwnerDrawFixed;
-            list.ItemHeight = D(23);
-            list.DrawItem += (_, e) =>
-            {
-                if (e.Index < 0 || e.Index >= names.Length) return;
-                bool highlighted = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
-                using var bg = new SolidBrush(highlighted ? active : surface);
-                e.Graphics.FillRectangle(bg, e.Bounds);
-                TextRenderer.DrawText(e.Graphics, names[e.Index], Font, e.Bounds, enabled ? ForeColor : secondary,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
-            };
-            list.Items.AddRange(names);
-            list.SelectedIndex = selected;
-            list.SelectionChangeCommitted += (_, _) => { int k = list.SelectedIndex; if (k >= 0) Change(() => run(k)); };
-            y += 44;
+                int k = i;
+                menu.Items.Add(new ToolStripMenuItem(names[i], null, (_, _) => Change(() => run(k)))
+                {
+                    AutoSize = false,
+                    Width = b.Width,
+                    Height = D(35),
+                    BackColor = i == selected ? active : surface,
+                    ForeColor = i == selected ? accent : ForeColor
+                });
+            }
+            b.Click += (_, _) => menu.Show(b, 0, b.Height);
+            y += 52;
         }
-        void Row(string label, Action run) { Btn(label, 24, y, 606, run); y += 42; }
-        void Theme() => Choose(T("설정창 모양"), [T("시스템 설정 따르기"), T("라이트 모드"), T("다크 모드")],
-            Settings.Read(Design.Theme), k => Set(Design.Theme, k));
+        void Row(string label, Action run) { Btn(label, 24, y, 606, run, false, false, 42); y += 52; }
+        void Theme()
+        {
+            LabelAt(T("설정창 모양"), 24, y, 150, 38, heading);
+            string[] themes = [T("시스템 설정 따르기"), T("라이트 모드"), T("다크 모드")];
+            for (int i = 0; i < 3; i++)
+            {
+                int k = i;
+                var option = Btn(themes[k], 174 + k * 154, y, 148, () => Set(Design.Theme, k), Settings.Read(Design.Theme) == k, false, 38);
+                option.Segment = true;
+            }
+            y += 54;
+        }
         void All() => Toggle("All gauges", Settings.Read(Design.All) == 1, () => Set(Design.All, 1 - Settings.Read(Design.All)));
         public void UpdatePreview() { if (preview is { IsDisposed: false }) preview.Invalidate(); }
         void Preview(bool vertical = false, bool sample = false)
         {
-            var box = Add(new Panel { BackColor = Color.FromArgb(26, 33, 49) }, 24, y, 606, 116);
+            var box = Add(new Panel(), 24, y, 606, !sample && Settings.Read(Design.All) == 1 ? 124 : 82);
             if (!sample) preview = box;
             box.Paint += (_, e) =>
             {
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Box(e.Graphics, new RectangleF(1, 1, box.Width - 2, box.Height - 2), D(15), Hex(0x151925), dark ? this.line : Hex(0x151925));
                 int style = vertical ? 4 : Settings.Read(Design.Style), meter = Settings.Read(Design.Meter);
                 var groups = app.GaugeGroups();
                 if (sample)
@@ -216,7 +239,7 @@ sealed partial class MainForm
                     top += rowHeight;
                 }
             };
-            y += 126;
+            y += !sample && Settings.Read(Design.All) == 1 ? 134 : 92;
         }
         public void Rebuild()
         {
@@ -234,28 +257,37 @@ sealed partial class MainForm
             dark = IsDark();
             int flag = dark ? 1 : 0;
             DwmSetWindowAttribute(Handle, 20, ref flag, sizeof(int));
-            BackColor = dark ? Color.FromArgb(30, 31, 35) : Color.White;
-            ForeColor = dark ? Color.WhiteSmoke : Color.FromArgb(27, 33, 48);
-            surface = dark ? Color.FromArgb(48, 50, 58) : Color.FromArgb(241, 243, 249);
-            active = dark ? Color.FromArgb(66, 75, 116) : Color.FromArgb(213, 222, 255);
-            secondary = dark ? Color.Silver : Color.FromArgb(80, 89, 110);
-            nav.BackColor = dark ? Color.FromArgb(23, 26, 36) : Color.FromArgb(245, 247, 252);
+            BackColor = Hex(dark ? 0x191C25 : 0xF7F8FC);
+            ForeColor = Hex(dark ? 0xF4F5FB : 0x1B2031);
+            surface = Hex(dark ? 0x222632 : 0xFFFFFF);
+            active = Hex(dark ? 0x353151 : 0xECE9FF);
+            accent = Hex(dark ? 0xB3A6FF : 0x5E46D1);
+            line = Hex(dark ? 0x373C4A : 0xDBDFEB);
+            secondary = Hex(dark ? 0xB1B8CD : 0x57627B);
+            nav.BackColor = Hex(dark ? 0x12151D : 0xFFFFFF);
+            int corners = 2;
+            DwmSetWindowAttribute(Handle, 33, ref corners, sizeof(int));
             Text = T("AI 사용량 설정");
             var area = Screen.FromControl(this).WorkingArea;
-            ClientSize = new Size(Math.Min(D(884), area.Width - D(22)), Math.Min(D(650), area.Height - D(58)));
-            nav.SetBounds(0, 0, D(208), ClientSize.Height);
+            ClientSize = new Size(Math.Min(D(920), area.Width - D(22)), Math.Min(D(684), area.Height - D(58)));
+            nav.SetBounds(0, 0, D(244), ClientSize.Height);
             nav.AutoScroll = true;
             page.SetBounds(nav.Width, 0, ClientSize.Width - nav.Width, ClientSize.Height);
             string[] pages = [T("일반"), T("작업 표시줄"), T("모양"), T("표시 항목 및 순서"), T("크기 및 투명도"), T("알림"), T("사용 추이"), T("연결 관리"), T("세로 막대 디자인")];
-            LabelAt(T("설정"), 18, 12, 180, 42, title, true);
+            LabelAt("AI Usage", 68, 18, 168, 34, title, true).MouseDown += DragTitle;
+            LabelAt(T("설정") + "   /   " + Updater.Current, 70, 50, 162, 20, Font, true).ForeColor = secondary;
             for (int i = 0; i < pages.Length; i++)
             {
                 int k = i;
-                Btn("  " + pages[k], 10, 68 + k * 43, 186, () => current = k, k == current, true, 38);
+                Btn("  " + pages[k], 14, 94 + k * 48, 210, () => current = k, k == current, true, 42).Symbol = k;
             }
-            Btn(T("완료"), 12, Math.Max(474, (int)(ClientSize.Height * 96f / DeviceDpi) - 54), 180, Close, false, true);
-            LabelAt(current == 8 ? "Vertical Gauges" : pages[current], 24, 15, 610, 44, title);
-            y = 70;
+            Btn(T("완료"), 18, Math.Max(544, (int)(ClientSize.Height * 96f / DeviceDpi) - 66), 204, Close, false, true, 42).Primary = true;
+            LabelAt(current == 8 ? "Vertical Gauges" : pages[current], 24, 16, 480, 48, title).MouseDown += DragTitle;
+            var mini = Btn("−", 562, 19, 34, () => WindowState = FormWindowState.Minimized);
+            mini.Symbol = 10; mini.Quiet = true;
+            var close = Btn("×", 602, 19, 34, Close);
+            close.Symbol = 9; close.Quiet = true;
+            y = 82;
             switch (current)
             {
                 case 0:
@@ -275,12 +307,16 @@ sealed partial class MainForm
                     Theme();
                     Section(T("위젯 잔량 막대"));
                     Options(Design.Bars, app.widgetBar, i => Set(Design.Bar, i), 4, true);
-                    Section("Taskbar Style");
+                    y += 4;
+                    LabelAt("Taskbar Style", 24, y, 325, 34, heading);
+                    int old = y;
+                    var allToggle = Toggle("All gauges", Settings.Read(Design.All) == 1, () => Set(Design.All, 1 - Settings.Read(Design.All)));
+                    allToggle.SetBounds(D(497), D(old), D(134), D(34));
                     Options(Design.Styles, Settings.Read(Design.Style), i => Set(Design.Style, i));
-                    All();
+                    LabelAt("Live preview", 24, y, 285, 34, heading);
+                    Btn("Vertical options →", 464, y, 174, () => current = 8).Quiet = true;
+                    y += 40;
                     Preview();
-                    LabelAt("Live preview", 24, y, 290, 30).ForeColor = secondary;
-                    Btn("Vertical options →", 434, y, 196, () => current = 8);
                     y += 46;
                     break;
                 case 3: LayoutOptions(); break;
@@ -324,12 +360,12 @@ sealed partial class MainForm
                     break;
             }
             if (current == 2)
-                Btn(T("모양 초기화"), 216, y - 46, 185, () =>
+                Btn(T("모양 초기화"), 460, y - 40, 170, () =>
                 {
                     foreach (var option in new[] { Design.Bar, Design.Style, Design.All, Design.Meter })
                         Set(option, option.Default);
                 });
-            if (current != 8) LabelAt(T("변경 사항은 자동으로 저장됩니다."), 24, y + 8, 606, 35).ForeColor = secondary;
+            if (current != 8) LabelAt(T("변경 사항은 자동으로 저장됩니다."), 24, current == 2 ? y - 40 : y + 8, current == 2 ? 425 : 606, 35).ForeColor = secondary;
             page.ResumeLayout(true);
             nav.ResumeLayout(true);
             ResumeLayout(true);
@@ -346,15 +382,16 @@ sealed partial class MainForm
             {
                 var visible = app.GaugePanes.Contains(p);
                 var hidden = Design.Hide(p);
-                Toggle(p.ToString(), visible, () =>
+                var service = Toggle(p.ToString(), visible, () =>
                 {
                     foreach (var q in app.GaugePanes) Settings.Save(Design.Hide(q), 0, 0);
                     Set(hidden, visible ? 1 : 0);
                 }, !visible || app.GaugePanes.Length > 1);
+                service.Provider = p;
                 var windows = app.SnapshotFor(p).VisibleWindows(app.showModels).ToList();
                 if (all || !visible)
                 {
-                    if (visible) LabelAt(string.Join("  ·  ", windows.Select(Design.Short)), 184, y - 38, 442, 34).ForeColor = secondary;
+                    if (visible) service.Detail = string.Join("  ·  ", windows.Select(Design.Short));
                     continue;
                 }
                 var pin = Settings.Pin(p);
@@ -376,7 +413,7 @@ sealed partial class MainForm
                 var p = app.order[i];
                 bool session = p == Pane.Sessions, shown = session ? app.showSessions : app.Shows(p);
                 bool folded = p switch { Pane.Sessions => app.sessionsFolded, Pane.Claude => app.claudeFolded, Pane.Codex => app.codexFolded, _ => app.geminiFolded };
-                var check = Add(new CheckBox { Text = session ? T("세션") : p.ToString(), Checked = shown, Enabled = session || !shown || app.Panes.Length > 1 }, 24, y, 220, 36);
+                var check = Add(new Switch(this) { Provider = p, Cursor = Cursors.Hand, Text = session ? T("세션") : p.ToString(), Checked = shown, Enabled = session || !shown || app.Panes.Length > 1 }, 24, y, 220, 36);
                 check.Click += (_, _) => Change(() =>
                 {
                     if (session) app.ToggleSessionDisplay();

@@ -222,7 +222,7 @@ struct MenuCell: View {
     if dark { return statusColor(v) }
     return v < 20
       ? Color(red: 0.77, green: 0.1, blue: 0.17)
-      : v < 50 ? Color(red: 0.56, green: 0.31, blue: 0) : Color(red: 0.01, green: 0.4, blue: 0.31)
+      : v < 50 ? Color(red: 0.56, green: 0.31, blue: 0) : statusColor(v, light: true)
   }
   var repeated = false
   var showPeriod = false

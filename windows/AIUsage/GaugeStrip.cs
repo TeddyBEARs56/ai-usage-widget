@@ -70,8 +70,7 @@ sealed class GaugeStrip
         foreach (var c in cells)
         {
             int value = c.Item.Left ?? 0;
-            Color tint = c.Item.Left == null ? muted.Color : !light ? Palette.Status(value) :
-                value < 20 ? Color.Firebrick : value < 50 ? Color.FromArgb(149, 91, 0) : Color.FromArgb(0, 105, 81);
+            Color tint = c.Item.Left == null ? muted.Color : Palette.Status(value, light);
             using var accent = new SolidBrush(tint);
             if (style == 1) MainForm.FillCapsule(g, track, c.X, cy - Px(12), c.Width, Px(24));
             int pad = Px(style == 1 ? 6 : 2), x = c.X + pad;
