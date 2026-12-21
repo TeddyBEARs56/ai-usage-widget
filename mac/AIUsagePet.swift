@@ -2289,9 +2289,9 @@ func describeSessions(_ sessions: [AgentSession], now: Date) -> String {
 
 /// 상태 표시줄과 같은 기준: 50% 이상 초록, 20% 이상 노랑, 그 아래 빨강
 func statusColor(_ left: Int) -> Color {
-    if left >= 50 { return Color(nsColor: .systemGreen) }
-    if left >= 20 { return Color(nsColor: .systemYellow) }
-    return Color(nsColor: .systemRed)
+    if left >= 50 { return Color(red:0.38,green:0.87,blue:0.76) }
+    if left >= 20 { return Color(red:1,green:0.80,blue:0.45) }
+    return Color(red:1,green:0.55,blue:0.58)
 }
 
 func describe(_ title: String, _ snap: ProviderSnapshot, now: Date) -> String {
@@ -2333,7 +2333,7 @@ enum Display {
     static let modeKey = "displayMode"
     static let sizeKey = "menuBarSize"
     static var mode: Int {
-        get { [0, 1].contains(UserDefaults.standard.integer(forKey: modeKey)) ? UserDefaults.standard.integer(forKey: modeKey) : 0 }
+        get { [0, 1, 2].contains(UserDefaults.standard.integer(forKey: modeKey)) ? UserDefaults.standard.integer(forKey: modeKey) : 0 }
         set { UserDefaults.standard.set(newValue, forKey: modeKey) }
     }
     static var size: Int {
@@ -2356,7 +2356,7 @@ enum Pane: String {
         switch self {
         case .sessions: return T("세션")
         case .claude: return "Claude"
-        case .codex: return "ChatGPT"
+        case .codex: return "Codex"
         case .gemini: return "Gemini"
         }
     }
@@ -2403,6 +2403,7 @@ enum PetSetting: String, CaseIterable {
 }
 
 struct PetAppearance {
+    var barStyle = Design.bar
     var background = 0
     var window = 100
     var text = 100
@@ -2441,7 +2442,7 @@ struct PetAppearance {
     /// 모델별 줄(예: 「Fable」)처럼 긴 칸 이름에 맞춰 이름 칸을 늘린 만큼(기본 글자 크기 기준, 최대 64) — 늘린 만큼 창도 넓어진다
     var labelExtra: CGFloat = 0
     var labelWidth: CGFloat { (L10n.current == "en" ? 40 : 30) + labelExtra }
-    var width: CGFloat { length(290 + (labelWidth + 62 + 70) * CGFloat(text - 100) / 100 + labelExtra) }
+    var width: CGFloat { length(326 + (labelWidth + 62 + 70) * CGFloat(text - 100) / 100 + labelExtra) }
 
     @ViewBuilder func shaded(_ text: Text) -> some View {
         if background == 3 {
@@ -2522,6 +2523,7 @@ func toolTint(_ tool: SessionTool) -> Color {
 
 /// 누를 수 있는 곳: 칸 머리줄(접고 펴기), 세션 줄(그 대화 열기). 창 안 좌표(위에서부터)는 HitTargetKey 로 모은다
 enum HitTarget: Hashable {
+    case settingsIcon, settings, refresh, trends, more, quit
     case header(Pane)
     case session(String)
 }
@@ -2549,6 +2551,7 @@ func hitTarget(at point: NSPoint, in hits: [HitTarget: CGRect]) -> HitTarget? {
 }
 
 struct PetView: View {
+    var inMenu = false
     @ObservedObject var model: UsageModel
 
     var body: some View {
@@ -2556,18 +2559,35 @@ struct PetView: View {
         // 고른 순서대로, 켜 둔 칸만(세션은 열린 세션이 있을 때만). 칸 사이에만 구분선을 넣는다.
         let panes = model.order.filter(isShown)
         VStack(alignment: .leading, spacing: look.length(9)) {
+            HStack(spacing:look.length(12)) {
+                Text(T("남은 한도")).font(.system(size:look.typeSize(14),weight:.bold))
+                Spacer()
+                Image(systemName:"arrow.clockwise").padding(3).hitTarget(.refresh,in:"pet")
+                Image(systemName:"slider.horizontal.3").padding(3).hitTarget(.settingsIcon,in:"pet")
+            }.font(.system(size:look.typeSize(13)))
             ForEach(Array(panes.enumerated()), id: \.element) { index, pane in
                 if index > 0 {
                     Rectangle().fill(Color.white.opacity(0.08)).frame(height: look.length(1))
                 }
                 paneView(pane)
             }
+            Divider()
+            HStack {
+                Text(T("설정…")).padding(2).hitTarget(.settings,in:"pet")
+                Spacer()
+                Text(T("추이")).padding(2).hitTarget(.trends,in:"pet")
+                Spacer()
+                Text(T("더 보기 ▾")).padding(2).hitTarget(.more,in:"pet")
+                Spacer()
+                Text(T("종료")).padding(2).hitTarget(.quit,in:"pet")
+            }.font(.system(size:look.typeSize(12),weight:.medium)).foregroundStyle(Color(red:0.77,green:0.83,blue:1))
         }
         .padding(.horizontal, look.length(12))
         .padding(.vertical, look.length(10))
         .frame(width: look.width)
+        .background((inMenu || look.background == 0) ? Color(red:0.09,green:0.11,blue:0.17).opacity(0.96) : Color.clear)
         .coordinateSpace(name: "pet")
-        .onPreferenceChange(HitTargetKey.self) { [model] hits in model.hits = hits }
+        .onPreferenceChange(HitTargetKey.self) { [model] hits in if inMenu { model.panelHits = hits } else { model.hits = hits } }
         .environment(\.petAppearance, look)
     }
 
@@ -2584,7 +2604,7 @@ struct PetView: View {
         let look = model.appearance
         // 접은 Claude·ChatGPT 의 막대가 같은 자리에서 시작하게 이름 칸은 긴 쪽 너비로
         let nameFont = NSFont.systemFont(ofSize: look.typeSize(12), weight: .semibold)
-        let nameColumn = ["Claude", "ChatGPT", "Gemini"].map { ($0 as NSString).size(withAttributes: [.font: nameFont]).width.rounded(.up) }.max() ?? 0
+        let nameColumn = ["Claude", "Codex", "Gemini"].map { ($0 as NSString).size(withAttributes: [.font: nameFont]).width.rounded(.up) }.max() ?? 0
         switch pane {
         case .sessions:
             SessionSection(sessions: model.sessions, now: model.now, folded: model.foldSessions, hovered: model.hovered)
@@ -2592,7 +2612,7 @@ struct PetView: View {
             ProviderSection(pane: .claude, name: "Claude", detail: nil, color: claudeTint, snap: model.claude, now: model.now,
                             showModels: model.showModels, folded: model.foldClaude, nameColumn: nameColumn)
         case .codex:
-            ProviderSection(pane: .codex, name: "ChatGPT", detail: ["Codex", model.codex.plan].compactMap { $0 }.joined(separator: " · "),
+            ProviderSection(pane: .codex, name: "Codex", detail: model.codex.plan,
                             color: codexTint, snap: model.codex, now: model.now, showModels: model.showModels,
                             folded: model.foldCodex, nameColumn: nameColumn)
         case .gemini:
@@ -2644,7 +2664,7 @@ struct ProviderSection: View {
                     look.shaded(Text(snap.message ?? T("값이 없습니다"))).font(.system(size: look.typeSize(11))).foregroundStyle(.secondary)
                 }
                 ForEach(windows) { window in
-                    WindowRow(window: window, now: now)
+                    WindowRow(window: window, now: now, selected: !Design.hidden(pane) && Design.select(windows,pin:Design.pin(pane),now:now)?.id == window.id)
                 }
             }
         }
@@ -2652,7 +2672,7 @@ struct ProviderSection: View {
 
     private var header: some View {
         HStack(spacing: look.length(6)) {
-            Circle().fill(color).frame(width: look.length(7), height: look.length(7))
+            ProviderMark(pane:pane,size:look.typeSize(15))
             look.shaded(Text(name)).font(.system(size: look.typeSize(12), weight: .semibold))
             if let detail, !detail.isEmpty {
                 look.shaded(Text(detail)).font(.system(size: look.typeSize(10))).foregroundStyle(.secondary)
@@ -2665,17 +2685,18 @@ struct ProviderSection: View {
         .hitTarget(.header(pane), in: "pet")
     }
 
-    /// 「● Claude ▬▬── 26% ▼」: 주간 한도만(없으면 첫 한도)
+    /// 접은 상태에서도 고정한 한도나 최소 잔량을 표시한다.
     private var foldedHeader: some View {
-        let weekly = snap.windows.first { $0.name == nil && $0.minutes == 10_080 } ?? snap.windows.first { $0.name == nil }
+        let weekly = Design.select(snap.visibleWindows(showModels:showModels),pin:Design.pin(pane),now:now)
         let percentFont = NSFont.monospacedDigitSystemFont(ofSize: look.typeSize(11), weight: .semibold)
         let percentWidth = ("100%" as NSString).size(withAttributes: [.font: percentFont]).width.rounded(.up)
         return HStack(spacing: look.length(6)) {
-            Circle().fill(color).frame(width: look.length(7), height: look.length(7))
+            ProviderMark(pane:pane,size:look.typeSize(15))
             look.shaded(Text(name)).font(.system(size: look.typeSize(12), weight: .semibold))
                 .frame(width: nameColumn + look.length(4), alignment: .leading)
             if let weekly {
                 let left = weekly.leftPercent(now: now)
+                Text(weekly.shortName).font(.system(size:look.typeSize(10)))
                 let tint = statusColor(left)
                 Bar(fraction: Double(left) / 100, color: tint)
                 look.shaded(Text("\(left)%")).font(.system(size: look.typeSize(11), weight: .semibold).monospacedDigit())
@@ -2697,6 +2718,7 @@ struct WindowRow: View {
 
     let window: LimitWindow
     let now: Date
+    var selected=false
 
     var body: some View {
         let left = window.leftPercent(now: now)
@@ -2704,11 +2726,12 @@ struct WindowRow: View {
         // 아직 안 쓴 창(초기화 시각 없음·사용 0%, 예: Gemini 의 Claude·GPT)은 「–」
         let reset = window.resetsAt == nil && window.usedPercent == 0 ? "–" : resetText(window.resetsAt, now: now)
         HStack(spacing: look.length(8)) {
-            look.shaded(Text(window.label)).font(.system(size: look.typeSize(11))).foregroundStyle(.secondary)
+            Text(selected ? "✓" : " ").foregroundStyle(.blue).font(.system(size:look.typeSize(10))).frame(width:look.typeSize(8))
+            look.shaded(Text(window.displayLabel)).font(.system(size: look.typeSize(11))).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.tail).frame(width: look.typeSize(look.labelWidth), alignment: .leading)
             Bar(fraction: Double(left) / 100, color: tint)
-            look.shaded(Text(T("{0}% 남음", left))).font(.system(size: look.typeSize(11), weight: .semibold).monospacedDigit())
-                .foregroundStyle(tint).frame(width: look.typeSize(62), alignment: .trailing)
+            look.shaded(Text("\(left)%")).font(.system(size: look.typeSize(12), weight: .semibold).monospacedDigit())
+                .foregroundStyle(tint).frame(width: look.typeSize(40), alignment: .trailing)
             Group {
                 if reset.isEmpty || reset == "–" || reset == T("초기화됨") {
                     look.shaded(Text(reset))
@@ -2730,13 +2753,7 @@ struct Bar: View {
     let color: Color
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.12))
-                Capsule().fill(color).frame(width: max(look.length(3), geo.size.width * min(1, max(0, fraction))))
-            }
-        }
-        .frame(height: look.length(5))
+        QuotaBar(value:fraction,tint:color,style:look.barStyle,scale:look.length(1))
     }
 }
 
@@ -2819,7 +2836,7 @@ func sessionTint(_ state: SessionState) -> Color {
     switch state {
     case .waiting: return Color(nsColor: .systemOrange)
     case .working: return Color(nsColor: .systemBlue)
-    case .done: return Color(nsColor: .systemGreen)
+    case .done: return Color(red:0.38,green:0.87,blue:0.76)
     case .unknown: return Color(nsColor: .tertiaryLabelColor)
     }
 }
@@ -3045,20 +3062,6 @@ func roundedMask(radius: CGFloat) -> NSImage {
 /// 테두리 길이가 남은 비율, 가운데 숫자가 남은 %, 앞의 색 점이 회사(주황 Claude, 초록 ChatGPT).
 /// 입력이 필요한 세션이 있으면 맨 앞에 주황 「!」. 왼쪽 클릭 = 세션 패널, 오른쪽 클릭 = 메뉴(한 번·두 번은 AppDelegate 가 가린다)
 final class MenuBarGauge: NSObject, NSViewToolTipOwner {
-    /// 원 하나: 마우스를 올리면 보일 글과 남은 %(값이 없으면 nil)
-    struct Ring { let tip: String; let left: Int? }
-    /// 회사 하나: 회사 색(원들 뒤에 까는 배경)과 원들
-    struct Group { let tint: NSColor; let rings: [Ring] }
-
-    /// 그릴 것 하나(왼쪽 끝 x). background 는 회사 색 캡슐(색, 너비)
-    fileprivate enum Mark { case badge, background(NSColor, CGFloat), ring(Int?, NSColor) }
-    struct Layout {
-        fileprivate var marks: [(x: CGFloat, mark: Mark)] = []
-        var hits: [(x: CGFloat, width: CGFloat, tip: String)] = []
-        var size = NSSize.zero
-        var ring: CGFloat = 0, gap: CGFloat = 0, inner: CGFloat = 0, plate: CGFloat = 0, badge: CGFloat = 0, stroke: CGFloat = 0
-    }
-
     private let item: NSStatusItem
     var onLeftClick: (() -> Void)?
     var onRightClick: (() -> Void)?
@@ -3108,122 +3111,26 @@ final class MenuBarGauge: NSObject, NSViewToolTipOwner {
         return max(NSStatusBar.system.thickness, measured)
     }
 
-    /// 자리 잡기 — 회사마다 회사 색 캡슐 배경 안에 원들을 놓는다(1.9.2 부터. 그 전에는 회사 색 점과 회사 사이 구분선 —
-    /// Windows 판 작업 표시줄은 지금도 그렇다). 배경 높이 = 메뉴 막대 높이 - 4pt(작게는 그 75%), 원 지름 = 배경 높이 - 4pt
-    /// (위아래 2pt 안쪽). 1.9.3 부터 캡슐 양 끝을 원 지름의 30% 씩 더 늘려 회사끼리·옆 아이콘과 떨어져 보이게 한다.
-    /// 30pt 메뉴 막대에서 크게는 배경 26pt·원 22pt·양 끝 9pt. 원 안쪽은 회사 색을 한 단계 진하게 칠한다
-    static func layout(groups: [Group], waiting: Int, size: Int, barHeight: CGFloat) -> Layout {
-        var l = Layout()
-        l.plate = max(14, ((barHeight - 4) * CGFloat(size) / 100).rounded())
-        l.ring = l.plate - 4
-        l.gap = max(2, (l.ring * 0.22).rounded())
-        l.inner = max(2, (l.ring * 0.14).rounded())
-        l.stroke = max(1.5, l.ring * 0.1)
-        l.badge = max(10, (l.ring * 0.62).rounded())
-        let pad: CGFloat = 2
-        var x = pad
-        if waiting > 0 {  // 입력이 필요한 세션이 있으면 맨 앞에 주황 「!」
-            l.marks.append((x, .badge))
-            l.hits.append((x, l.badge, T("입력이 필요한 세션 {0}개", waiting)))
-            x += l.badge + l.gap
-        }
-        let inset = (l.plate - l.ring) / 2 + (l.ring * 0.3).rounded()  // 캡슐 끝에서 첫 원·끝 원까지
-        var first = true
-        for group in groups where !group.rings.isEmpty {
-            if !first { x += l.gap }
-            first = false
-            let width = inset * 2 + CGFloat(group.rings.count) * l.ring + CGFloat(group.rings.count - 1) * l.inner
-            l.marks.append((x, .background(group.tint, width)))
-            var rx = x + inset
-            for (index, ring) in group.rings.enumerated() {
-                if index > 0 { rx += l.inner }
-                l.marks.append((rx, .ring(ring.left, group.tint)))
-                l.hits.append((rx, l.ring, ring.tip))
-                rx += l.ring
-            }
-            x += width
-        }
-        l.size = NSSize(width: max(x + pad, pad * 2 + l.plate), height: barHeight)
-        return l
-    }
-
-    /// 그리기. 1.9.2 까지는 메뉴 막대가 밝으면 글자·테두리를 어둡게 했지만, 1.9.3 부터 원이 늘 불투명한 캡슐 위라 한 가지 색
-    static func draw(_ l: Layout) {
-        func rgb(_ hex: Int, _ alpha: CGFloat = 1) -> NSColor {
-            NSColor(srgbRed: CGFloat(hex >> 16 & 0xFF) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: alpha)
-        }
-        // 원은 늘 진한 회사 색 위에 있으므로(1.9.3 부터) 메뉴 막대가 밝든 어둡든 흰 숫자·밝은 남은 % 색
-        let text = rgb(0xF2F2F4)
-        let track = NSColor(white: 1, alpha: 60 / 255)
-        func status(_ left: Int) -> NSColor {
-            left >= 50 ? rgb(0x30D158) : left >= 20 ? rgb(0xFFD60A) : rgb(0xFF453A)
-        }
-        let mid = l.size.height / 2
-        let centered = NSMutableParagraphStyle()
-        centered.alignment = .center
-        func label(_ s: String, in rect: NSRect, size: CGFloat, color: NSColor) {
-            let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
-            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: centered]
-            let height = (s as NSString).size(withAttributes: attributes).height
-            (s as NSString).draw(in: NSRect(x: rect.minX - 4, y: rect.midY - height / 2, width: rect.width + 8, height: height), withAttributes: attributes)
-        }
-        for (x, mark) in l.marks {
-            switch mark {
-            case .badge:
-                let rect = NSRect(x: x, y: mid - l.badge / 2, width: l.badge, height: l.badge)
-                rgb(0xFF9F0A).setFill()
-                NSBezierPath(ovalIn: rect).fill()
-                label("!", in: rect, size: l.badge * 0.72, color: rgb(0x1E1E20))
-            case .background(let color, let width):
-                // 회사 색을 불투명하게(1.9.3 부터. 1.9.2 는 반쯤 비쳤다)
-                color.setFill()
-                NSBezierPath(roundedRect: NSRect(x: x, y: mid - l.plate / 2, width: width, height: l.plate),
-                             xRadius: l.plate / 2, yRadius: l.plate / 2).fill()
-            case .ring(let left, let tint):
-                // 원 안쪽은 회사 색을 진하게(검정 45% 섞음) — 캡슐과 같은 색 계열이면서 남은 % 고리(초록 캡슐 위 초록 포함)와 흰 숫자가 또렷하게
-                (tint.blended(withFraction: 0.45, of: .black) ?? tint).setFill()
-                NSBezierPath(ovalIn: NSRect(x: x, y: mid - l.ring / 2, width: l.ring, height: l.ring)).fill()
-                let box = NSRect(x: x + l.stroke / 2, y: mid - l.ring / 2 + l.stroke / 2, width: l.ring - l.stroke, height: l.ring - l.stroke)
-                let base = NSBezierPath(ovalIn: box)
-                base.lineWidth = l.stroke
-                track.setStroke()
-                base.stroke()
-                if let left, left > 0 {
-                    let arc = NSBezierPath()
-                    arc.appendArc(withCenter: NSPoint(x: box.midX, y: box.midY), radius: box.width / 2,
-                                  startAngle: 90, endAngle: 90 - 360 * CGFloat(min(100, left)) / 100, clockwise: true)
-                    arc.lineWidth = l.stroke
-                    arc.lineCapStyle = .round
-                    status(left).setStroke()
-                    arc.stroke()
-                }
-                let s = left.map(String.init) ?? "–"
-                // Windows 판은 원 지름의 36% 글자 — 메뉴 막대는 작아서 두 자리까지는 46%, 세 자리(100)는 34%
-                label(s, in: NSRect(x: x, y: mid - l.ring / 2, width: l.ring, height: l.ring),
-                      size: max(5.5, l.ring * (s.count >= 3 ? 0.34 : 0.46)), color: text)
-            }
-        }
-    }
-
-    func update(groups: [Group], waiting: Int, size: Int) {
-        guard let button = item.button else { return }
-        let bar = Self.barHeight
-        let l = Self.layout(groups: groups, waiting: waiting, size: size, barHeight: bar)
-        let key = "\(bar)|\(size)|\(waiting)|" + l.hits.map { "\($0.x):\($0.tip)" }.joined(separator: "|")
-            + groups.map { $0.rings.map { "\($0.left ?? -1)" }.joined(separator: ",") }.joined(separator: ";")
-        guard key != drawnKey else { return }
-        drawnKey = key
-        button.image = NSImage(size: l.size, flipped: false) { _ in
-            Self.draw(l)
-            return true
-        }
-        item.length = l.size.width
+    @MainActor func update(model:UsageModel) {
+        guard let button=item.button else {return}
+        let waiting=model.showSessions ? model.sessions.filter{$0.state == .waiting}.count : 0
+        let readings=Readout.live(model)
+        let height=min(32,Self.barHeight)
+        let dark=button.effectiveAppearance.bestMatch(from:[.darkAqua,.aqua]) != .aqua
+        let key="\(height)|\(dark)|\(Design.allLimits)|\(Design.menu)|\(Design.vertical)|\(Display.mode)|\(Display.size)|\(waiting)|\(readings)"
+        guard key != drawnKey else {return}
+        drawnKey=key
+        let drawing=GaugeDrawing.make(readouts:readings,waiting:waiting,size:Display.size,height:height,dark:dark,iconOnly:Display.mode != 1)
+        button.image=drawing.image
+        button.imageScaling = .scaleNone
+        item.length=drawing.image.size.width
         button.removeAllToolTips()
-        tips = [:]
-        for hit in l.hits {
-            let tag = button.addToolTip(NSRect(x: hit.x, y: 0, width: hit.width, height: l.size.height), owner: self, userData: nil)
-            tips[tag] = hit.tip
+        tips=[:]
+        for (x,width,text) in drawing.hits {
+            let tag=button.addToolTip(NSRect(x:x,y:0,width:width,height:height),owner:self,userData:nil)
+            tips[tag]=text
         }
+        button.setAccessibilityLabel(T("AI 사용량")+" · "+readings.map(\.tip).joined(separator:", "))
     }
 
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
@@ -3242,31 +3149,7 @@ final class SessionPanel: NSPanel {
 
 struct SessionPanelView: View {
     @ObservedObject var model: UsageModel
-
-    var body: some View {
-        let look = PetAppearance()  // 떠 있는 창의 「창 크기」·「글자 크기」와는 따로(Windows 판과 같다)
-        let counts = [(SessionState.waiting, T("입력 필요")), (SessionState.working, T("작업 중"))]
-            .map { entry in (entry.1, model.sessions.filter { $0.state == entry.0 }.count) }
-            .filter { $0.1 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
-        VStack(alignment: .leading, spacing: look.length(5)) {
-            HStack(spacing: look.length(6)) {
-                Text(T("세션")).font(.system(size: 12, weight: .semibold))
-                Spacer(minLength: 4)
-                Text(counts).font(.system(size: 10).monospacedDigit()).foregroundStyle(.tertiary)
-            }
-            if model.sessions.isEmpty {
-                Text(T("열린 세션이 없습니다")).font(.system(size: 11)).foregroundStyle(.secondary)
-            } else {
-                SessionRows(sessions: model.sessions, now: model.now, hovered: model.hovered, space: "panel")
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(width: 340, alignment: .leading)
-        .coordinateSpace(name: "panel")
-        .onPreferenceChange(HitTargetKey.self) { [model] hits in model.panelHits = hits }
-        .environment(\.petAppearance, look)
-    }
+    var body: some View { PetView(inMenu:true,model:model) }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSMenuDelegate, UNUserNotificationCenterDelegate {
@@ -3484,6 +3367,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
+    private var preferencesWindow: NSWindow?
+    private let preferences = SettingsState()
+
+    @objc private func showPreferences() {
+        closeSessionPanel()
+        preferences.apply = { [weak self] action in self?.applyPreference(action) }
+        preferences.diagnostics = { [weak self] in self?.detailLines().joined(separator:"\n") ?? "" }
+        if preferencesWindow == nil {
+            let win = NSWindow(contentRect:NSRect(x:0,y:0,width:904,height:700),
+                               styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+            win.title = T("AI 사용량 설정")
+            win.isReleasedWhenClosed = false
+            win.minSize = NSSize(width:855,height:630)
+            win.appearance = SettingsTheme.current.appearance
+            win.contentView = NSHostingView(rootView: UsagePreferences(model:model,state:preferences))
+            win.center()
+            win.setFrameAutosaveName("UsagePreferences")
+            preferencesWindow = win
+        }
+        preferences.revision += 1
+        NSApp.activate(ignoringOtherApps:true)
+        preferencesWindow?.deminiaturize(nil)
+        preferencesWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func applyPreference(_ action:PreferenceAction) {
+        let d = UserDefaults.standard
+        let item = NSMenuItem()
+        switch action {
+        case .theme(let theme):
+            SettingsTheme.current = theme
+            preferencesWindow?.appearance = theme.appearance
+            preferences.revision += 1
+            return
+        case .mode(let v): setDisplayMode(v)
+        case .dock(let value):
+            let policy: NSApplication.ActivationPolicy = value ? .regular : .accessory
+            if NSApp.activationPolicy() == policy || NSApp.setActivationPolicy(policy) {
+                d.set(value,forKey:"showInDock")
+                applyDisplayMode()
+                DispatchQueue.main.async { self.showPreferences() }
+            }
+        case .allLimits(let value): d.set(value, forKey:"menuAllLimits")
+        case .style(let key,let value):
+            if d.integer(forKey:"menuStyle") == 6 && d.object(forKey:"menuAllLimits") == nil {
+                d.set(true, forKey:"menuAllLimits")
+            }
+            d.set(value,forKey:key)
+            if key=="verticalStyle" { d.set(4,forKey:"menuStyle") }
+        case .pin(let pane,let key): d.set(key,forKey:"pin."+pane.rawValue)
+        case .showMenu(let pane,let on):
+            for p in Design.services(model) { d.set(false,forKey:"hideMenu."+p.rawValue) }
+            if on || Design.services(model).count>1 { d.set(!on,forKey:"hideMenu."+pane.rawValue) }
+        case .warn(let flag): d.set(flag,forKey:"flagLow")
+        case .visibility(let pane):
+            switch pane {
+            case .sessions: toggleSessions()
+            case .claude: toggleClaude()
+            case .codex: toggleCodex()
+            case .gemini: toggleGemini()
+            }
+        case .fold(let pane): toggleFold(pane)
+        case .foldAll(let folded): item.tag=folded ? 1 : 0; foldAll(item)
+        case .order(let panes):
+            guard panes.count==4,Set(panes)==Set(Pane.standard) else {return}
+            model.order=panes
+            d.set(panes.map(\.rawValue),forKey:Pane.orderKey)
+        case .models: toggleModelDisplay()
+        case .setting(let key,let n):
+            item.representedObject=key.rawValue;item.tag=n;chooseAppearance(item)
+        case .size(let n): item.tag=n;chooseMenuBarSize(item)
+        case .reset: resetPosition()
+        case .alerts: toggleAlerts()
+        case .modelAlerts: toggleModelAlerts()
+        case .login: toggleLoginItem()
+        case .cli: toggleCLIUpdate()
+        case .language(let code): item.representedObject=code;chooseLanguage(item)
+        case .connect: connectClaudeCode()
+        case .update: manualCheckForUpdate()
+        case .refresh: refreshAll()
+        case .trends: openTrend()
+        case .quit: quit()
+        case .resetDesign:
+            SettingsTheme.current = .system
+            preferencesWindow?.appearance = nil
+            for key in ["widgetBar","menuStyle","menuAllLimits","verticalStyle",Display.sizeKey] { d.removeObject(forKey:key) }
+            for key in PetSetting.allCases {
+                item.representedObject=key.rawValue;item.tag=PetAppearance()[key];chooseAppearance(item)
+            }
+        }
+        if model.appearance.barStyle != Design.bar { model.appearance.barStyle = Design.bar }
+        preferences.revision += 1
+        model.objectWillChange.send()
+        afterUpdate()
+    }
+
     private let model = UsageModel()
     private let claude = ClaudeReader()
     private let codex = CodexReader()
@@ -3508,6 +3487,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         if ClaudeCodeLink.state() == .broken { ClaudeCodeLink.connect() }
         buildMainMenu()
         buildPanel()
+        if CommandLine.arguments.contains("--settings") {
+            if CommandLine.arguments.contains("--appearance-page") { preferences.page = 2 }
+            DispatchQueue.main.async { self.showPreferences() }
+        }
         refreshAll()
         applyDisplayMode()
         Timer.scheduledTimer(timeInterval: 15, target: self, selector: #selector(refreshLocal), userInfo: nil, repeats: true)
@@ -3579,7 +3562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         } else {
             background.frame = root.bounds
             background.layer?.cornerRadius = look.length(14)
-            background.layer?.backgroundColor = NSColor(srgbRed: 0.12, green: 0.12, blue: 0.13, alpha: look.opacity).cgColor
+            background.layer?.backgroundColor = NSColor(srgbRed: 0.09, green: 0.11, blue: 0.17, alpha: look.opacity).cgColor
         }
         if ProcessInfo.processInfo.environment["AIUSAGE_DEBUG_VIEWS"] == "1" {
             func dumpView(_ view: NSView, _ indent: String) {
@@ -3649,7 +3632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func afterUpdate() {
         panel.contentView?.toolTip = detailLines().joined(separator: "\n")
         updateGauge()
-        DispatchQueue.main.async { self.fitPanel() }  // SwiftUI 가 새 값으로 다시 그린 뒤 크기를 맞춘다
+        DispatchQueue.main.async { self.fitPanel();if self.sessionPanel?.isVisible == true { self.placeSessionPanel(animated:false) } }  // SwiftUI 가 새 값으로 다시 그린 뒤 크기를 맞춘다
     }
 
     /// 내용 높이가 바뀌면 왼쪽 아래 모서리를 그대로 두고(위로 늘고 준다) 창 크기를 맞춘다
@@ -3786,7 +3769,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         menu.addItem(menuHeader(T("남은 한도")))
         for pane in model.order {
             if pane == .claude && model.showClaude { menu.addItem(summaryItem("Claude", model.claude, now: now)) }
-            if pane == .codex && model.showCodex { menu.addItem(summaryItem("ChatGPT", model.codex, now: now)) }
+            if pane == .codex && model.showCodex { menu.addItem(summaryItem("Codex", model.codex, now: now)) }
             if pane == .gemini && model.showGemini { menu.addItem(summaryItem("Gemini", model.gemini, now: now)) }
         }
         let details = NSMenu()
@@ -3939,6 +3922,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// 새 판이 있으면 받아 바꾸고 다시 띄운다. 자동 확인은 조용히 하고, 메뉴에서 누른 확인만 결과를 알린다.
     private func checkForUpdate(manual: Bool) {
         guard !updating, manual || Updater.autoEnabled else { return }
+        if !manual && Bundle.main.object(forInfoDictionaryKey:"LocalDesignBuild") as? Bool == true { return }
         updating = true
         DispatchQueue.global(qos: .utility).async {
             let outcome = Updater.run()
@@ -4001,6 +3985,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// 보기·모양·알림·설정 묶음(오른쪽 클릭·Dock·앱 메뉴가 같이 쓴다)
     private func addGroupMenus(to menu: NSMenu) {
+        menu.addItem(menuItem(T("설정…"), #selector(showPreferences), key: ","))
         menu.addItem(viewMenuItem())
         menu.addItem(appearanceMenuItem())
         menu.addItem(alertsMenuItem())
@@ -4063,13 +4048,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func appearanceMenuItem() -> NSMenuItem {
         let submenu = NSMenu()
         submenu.addItem(menuHeader(T("표시 방식")))
-        for (label, value) in zip([T("떠 있는 창"), T("메뉴 막대 (간단 모드)")], [0, 1]) {
+        for (label, value) in zip([T("떠 있는 창"), T("메뉴 막대 (간단 모드)"), T("상태 아이콘만 표시")], [0, 1, 2]) {
             let item = menuItem(label, #selector(chooseDisplayMode(_:)))
             item.tag = value
             submenu.addItem(item)
         }
         submenu.addItem(.separator())
-        if Display.mode == 1 {
+        if Display.mode != 0 {
             submenu.addItem(menuHeader(T("메뉴 막대 크기")))
             for (label, value) in zip([T("작게"), T("크게")], [75, 100]) {
                 let item = menuItem(label, #selector(chooseMenuBarSize(_:)))
@@ -4089,7 +4074,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 submenu.addItem(groupItem(setting.title, current, choices))
             }
         }
-        return groupItem(T("모양"), Display.mode == 1 ? T("메뉴 막대") : T("떠 있는 창"), submenu)
+        return groupItem(T("모양"), Display.mode == 2 ? T("상태 아이콘만 표시") : (Display.mode == 1 ? T("메뉴 막대") : T("떠 있는 창")), submenu)
     }
 
     /// 알림: 한도 알림, 모델별 한도도 알림
@@ -4112,7 +4097,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let cli = menuItem(T("CLI 자동 업데이트 (Claude·Codex·agy)"), #selector(toggleCLIUpdate))
         cli.toolTip = cliUpdateTip()
         submenu.addItem(cli)
-        return groupItem(T("설정"), nil, submenu)
+        return groupItem(T("추가 옵션"), nil, submenu)
     }
 
     @objc private func chooseDisplayMode(_ item: NSMenuItem) { setDisplayMode(item.tag) }
@@ -4152,6 +4137,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @objc private func chooseLanguage(_ sender: NSMenuItem) {
         guard let code = sender.representedObject as? String, code != L10n.choice else { return }
         L10n.choose(code)
+        preferencesWindow?.title = T("AI 사용량 설정")
+        trendWindow?.title = T("사용 추이")
+        preferences.revision += 1
         buildMainMenu()
         refreshAll()  // 값에 붙은 안내 글도 새 언어로 다시 만든다
         model.objectWillChange.send()
@@ -4193,10 +4181,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     // MARK: 마우스 · 칸 접기
 
     /// 끌지 않고 눌렀다 뗐을 때: 머리줄이면 접고 펴고, 세션 줄이면 그 대화를 연다
-    private func click(_ point: NSPoint) {
-        switch hitTarget(at: point, in: model.hits) {
+    private func click(_ point: NSPoint, fromMenu: Bool = false) {
+        switch hitTarget(at: point, in: fromMenu ? model.panelHits : model.hits) {
+        case .settings?, .settingsIcon?: showPreferences()
+        case .trends?: closeSessionPanel();openTrend()
+        case .refresh?: refreshAll()
+        case .more?:
+            if fromMenu {showGaugeMenu()} else {showMenu(at:NSPoint(x:point.x,y:panel.frame.height-point.y))}
+        case .quit?: quit()
         case .header(let pane)?: toggleFold(pane)
-        case .session(let id)?: if let s = model.sessions.first(where: { $0.id == id }) { SessionOpener.open(s) }
+        case .session(let id)?: closeSessionPanel(); if let s = model.sessions.first(where: { $0.id == id }) { SessionOpener.open(s) }
         case nil: break
         }
     }
@@ -4255,13 +4249,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// 「표시 방식」: 떠 있는 창 ↔ 메뉴 막대 간단 모드(떠 있는 창은 숨는다)
     private func setDisplayMode(_ mode: Int) {
-        guard [0, 1].contains(mode), mode != Display.mode || (mode == 1) != (gauge != nil) else { return }
+        guard [0, 1, 2].contains(mode), mode != Display.mode || (mode != 0) != (gauge != nil) else { return }
         Display.mode = mode
         applyDisplayMode()
     }
 
     private func applyDisplayMode() {
-        if Display.mode == 1 {
+        closeSessionPanel()
+        if Display.mode != 0 || !Design.dock {
             if gauge == nil {
                 let made = MenuBarGauge()
                 made.onLeftClick = { [weak self] in self?.gaugeClicked() }
@@ -4271,7 +4266,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 gauge = made
             }
             updateGauge()
-            panel.orderOut(nil)
+            if Display.mode == 0 {panel.orderFrontRegardless();fitPanel()} else {panel.orderOut(nil)}
         } else {
             closeSessionPanel()
             gauge?.remove()
@@ -4281,27 +4276,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
-    /// 지금 값을 게이지에 넘긴다: 「칸 순서」대로 켜 둔 회사마다 색 점 하나와 원들(5시간·주간·모델별)
+    /// 메뉴 막대에 현재 표시 기준과 정렬 순서를 반영한다.
     private func updateGauge() {
-        guard let gauge else { return }
-        let now = Date()
-        func group(_ name: String, _ snap: ProviderSnapshot, _ color: Color) -> MenuBarGauge.Group {
-            var rings = snap.visibleWindows(showModels: model.showModels).map { w in
-                MenuBarGauge.Ring(tip: "\(name) · " + T("{0} {1}% 남음 · 초기화 {2}", w.label, w.leftPercent(now: now), w.resetsAt.map(fullTime) ?? "-"),
-                                  left: w.leftPercent(now: now))
-            }
-            if rings.isEmpty { rings = [MenuBarGauge.Ring(tip: "\(name) · \(snap.message ?? T("값이 없습니다"))", left: nil)] }
-            return MenuBarGauge.Group(tint: NSColor(color), rings: rings)
-        }
-        let groups = model.order.compactMap { pane -> MenuBarGauge.Group? in
-            switch pane {
-            case .claude where model.showClaude: return group("Claude", model.claude, claudeTint)
-            case .codex where model.showCodex: return group("ChatGPT", model.codex, codexTint)
-            case .gemini where model.showGemini: return group("Gemini", model.gemini, geminiTint)
-            default: return nil
-            }
-        }
-        gauge.update(groups: groups, waiting: model.showSessions ? model.sessions.filter { $0.state == .waiting }.count : 0, size: Display.size)
+        MainActor.assumeIsolated { gauge?.update(model:model) }
     }
 
     private func showGaugeMenu() {
@@ -4311,7 +4288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private func gaugeClicked() {
         if ignoreGaugeClick { ignoreGaugeClick = false; return }  // 열려 있던 패널이 이 클릭에 먼저 닫혔다
-        toggleSessionPanel()
+        if Display.mode == 0 { showPreferences() } else { toggleSessionPanel() }
     }
 
     private func toggleSessionPanel() {
@@ -4352,16 +4329,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         root.maskImage = roundedMask(radius: 12)
         root.input.draggable = false
         root.input.content = hosting
-        root.input.onClick = { [weak self] point in
-            guard let self else { return }
-            if case .session(let id)? = hitTarget(at: point, in: self.model.panelHits),
-               let s = self.model.sessions.first(where: { $0.id == id }) {
-                self.closeSessionPanel()
-                SessionOpener.open(s)
-            }
-        }
+        root.input.onClick = { [weak self] point in self?.click(point,fromMenu:true) }
         root.input.onHover = { [weak self] point in self?.hover(point, hits: self?.model.panelHits) }
-        root.input.onRightClick = { _ in }
+        root.input.onRightClick = { [weak self] _ in self?.showGaugeMenu() }
         hosting.autoresizingMask = [.width, .height]
         hosting.frame = root.bounds
         root.addSubview(hosting)
@@ -4388,7 +4358,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let anchor = gauge?.screenFrame ?? NSRect(x: (NSScreen.main?.visibleFrame.maxX ?? 400) - 20, y: NSScreen.main?.visibleFrame.maxY ?? 400, width: 1, height: 1)
         let visible = (NSScreen.screens.first { $0.frame.intersects(anchor) } ?? NSScreen.main)?.visibleFrame ?? .zero
         let x = max(visible.minX + 4, min(anchor.maxX - size.width, visible.maxX - size.width - 4))
-        let frame = NSRect(x: x, y: anchor.minY - 6 - size.height, width: size.width, height: size.height)
+        let frame = NSRect(x: x, y: max(visible.minY,anchor.minY - 6 - size.height), width: size.width, height: size.height)
         guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             if panel.frame != frame { panel.setFrame(frame, display: true) }
             panel.alphaValue = 1
@@ -4434,7 +4404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// Dock 아이콘을 누르면 창을 맨 앞으로(다른 데스크톱에 있다가 돌아왔을 때 등)
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if Display.mode == 1 { toggleSessionPanel() } else { panel.orderFrontRegardless() }  // 메뉴 막대 간단 모드면 세션 패널을
+        if !Design.dock { showPreferences() } else if Display.mode != 0 { toggleSessionPanel() } else { panel.orderFrontRegardless() }  // 메뉴 막대 간단 모드면 세션 패널을
         return true
     }
 
@@ -5174,7 +5144,7 @@ private func fillSnapshotSample(_ model: UsageModel) {
     ], observedAt: now)
     model.codex = ProviderSnapshot(windows: [weekly], observedAt: now, plan: "Pro Lite")
     model.sessions = [
-        AgentSession(id: "waiting", tool: .claude, name: "결제 웹훅 재시도 고치기", cwd: "", state: .waiting, since: now.addingTimeInterval(-30)),
+        AgentSession(id: "waiting", tool: .claude, name: "Retry payment webhook", cwd: "", state: .waiting, since: now.addingTimeInterval(-30)),
         AgentSession(id: "working", tool: .codex, name: "ai-usage-widget", cwd: "", state: .working, since: now.addingTimeInterval(-720)),
         AgentSession(id: "done", tool: .claude, name: "Local LLM", cwd: "", state: .done, since: now.addingTimeInterval(-480))
     ]
@@ -5186,17 +5156,9 @@ private func fillSnapshotSample(_ model: UsageModel) {
     _ = NSApplication.shared
     let model = UsageModel()
     fillSnapshotSample(model)
-    let now = model.now
-    func group(_ name: String, _ snap: ProviderSnapshot, _ color: Color) -> MenuBarGauge.Group {
-        MenuBarGauge.Group(tint: NSColor(color), rings: snap.visibleWindows(showModels: model.showModels).map {
-            MenuBarGauge.Ring(tip: name, left: $0.leftPercent(now: now))
-        })
-    }
-    let layout = MenuBarGauge.layout(groups: [group("Claude", model.claude, claudeTint), group("ChatGPT", model.codex, codexTint),
-                                              group("Gemini", model.gemini, geminiTint)],
-                                     waiting: 1, size: size, barHeight: bar)
+    let drawing=GaugeDrawing.make(readouts:Readout.live(model),waiting:1,size:size,height:bar,dark:dark,iconOnly:false)
     let scale: CGFloat = 4, margin: CGFloat = 8
-    let width = layout.size.width + margin * 2
+    let width = drawing.image.size.width + margin * 2
     guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width * scale), pixelsHigh: Int(bar * scale),
                                      bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                      colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { exit(1) }
@@ -5206,7 +5168,7 @@ private func fillSnapshotSample(_ model: UsageModel) {
     (dark ? NSColor(white: 0.16, alpha: 1) : NSColor(white: 0.93, alpha: 1)).setFill()
     NSRect(x: 0, y: 0, width: width, height: bar).fill()
     NSGraphicsContext.current?.cgContext.translateBy(x: margin, y: 0)
-    MenuBarGauge.draw(layout)
+    drawing.image.draw(at:.zero,from:.zero,operation:.sourceOver,fraction:1)
     NSGraphicsContext.restoreGraphicsState()
     guard let png = rep.representation(using: .png, properties: [:]) else { exit(1) }
     do { try png.write(to: URL(fileURLWithPath: path)); print(path) } catch { fputs("저장 실패: \(error)\n", stderr); exit(1) }
@@ -5237,7 +5199,7 @@ private func fillSnapshotSample(_ model: UsageModel) {
     model.appearance.labelExtra = labelExtra(model)
     let content: AnyView = panel ? AnyView(SessionPanelView(model: model)) : AnyView(PetView(model: model))
     let view = content
-        .background(Color(red: 0.12, green: 0.12, blue: 0.13, opacity: panel ? 1 : model.appearance.opacity))
+        .background(Color(red: 0.09, green: 0.11, blue: 0.17, opacity: panel ? 1 : model.appearance.opacity))
         .clipShape(RoundedRectangle(cornerRadius: panel ? 12 : model.appearance.length(14)))
         .environment(\.colorScheme, .dark)
     let renderer = ImageRenderer(content: view)
@@ -5353,7 +5315,7 @@ enum Main {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
-        app.setActivationPolicy(.regular)  // Dock 에 아이콘이 나오고, Dock 에서 열고 끈다
+        app.setActivationPolicy(Design.dock ? .regular : .accessory)
         withExtendedLifetime(delegate) { app.run() }
     }
 }
@@ -6174,7 +6136,7 @@ private func roundedPercent(_ n: Double) -> Int { Int(floor(n + 0.5)) }
 func labelExtra(_ model: UsageModel) -> CGFloat {
     let font = NSFont.systemFont(ofSize: 11)
     let names = Pane.providers.filter { model.shows($0) }.flatMap { model.snapshot($0).visibleWindows(showModels: model.showModels) }
-    let widest = names.map { ($0.label as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+    let widest = names.map { ($0.displayLabel as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
     let base: CGFloat = L10n.current == "en" ? 40 : 30
     return min(64, max(0, (widest - base).rounded(.up)))
 }

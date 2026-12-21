@@ -24,13 +24,14 @@ app="$pkg/AI 사용량.app"
 
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
+cp "$here/Artwork/OpenAI.png" "$app/Contents/Resources/"
 cp "$here/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 cp "$here/share/claude-settings.js" "$app/Contents/Resources/claude-settings.js"
 cp "$here/../i18n/strings.json" "$app/Contents/Resources/strings.json"
 cp -R "$here/lproj/" "$app/Contents/Resources/"
 for arch in arm64 x86_64; do
   swiftc -O -swift-version 5 -parse-as-library -target "$arch-apple-macos14.0" \
-    "$here/AIUsagePet.swift" -o "$stage/AIUsagePet-$arch"
+    "$here/AIUsagePet.swift" "$here/UsageDesign.swift" -o "$stage/AIUsagePet-$arch"
 done
 lipo -create "$stage/AIUsagePet-arm64" "$stage/AIUsagePet-x86_64" -output "$app/Contents/MacOS/AIUsagePet"
 codesign --force --sign - "$app"

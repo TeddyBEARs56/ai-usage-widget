@@ -26,7 +26,7 @@ for key, value in table.items():
 
 literal = re.compile(r'\bT\("((?:[^"\\]|\\.)*)"')
 used = set()
-for path in [root / "mac/AIUsagePet.swift", *sorted((root / "windows").glob("*/*.cs"))]:
+for path in [*sorted((root / "mac").glob("*.swift")), *sorted((root / "windows").glob("*/*.cs"))]:
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         for raw in literal.findall(line):
             key = raw.replace('\\n', '\n').replace('\\"', '"').replace('\\\\', '\\')

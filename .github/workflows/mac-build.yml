@@ -21,7 +21,7 @@ jobs:
       - name: 컴파일
         run: |
           swiftc --version
-          swiftc -O -swift-version 5 -parse-as-library mac/AIUsagePet.swift -o AIUsagePet
+          swiftc -O -swift-version 5 -parse-as-library mac/AIUsagePet.swift mac/UsageDesign.swift -o AIUsagePet
 
       - name: 화면 캡처(예시 값)
         run: |
