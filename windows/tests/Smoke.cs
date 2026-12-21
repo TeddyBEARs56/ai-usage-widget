@@ -63,6 +63,13 @@ sealed partial class MainForm
             form.Close();
             Application.DoEvents();
         }
+        app.ChooseAppearance(Settings.DisplayMode,2);
+        Check(!app.Visible && app.notification.Visible && Settings.Read(Settings.DisplayMode)==2);
+        app.OpenSettings();
+        app.preferences!.Close();
+        Application.DoEvents();
+        Check(!app.IsDisposed && app.notification.Visible);
+        app.notification.Dispose();
         return 0;
     }
 }

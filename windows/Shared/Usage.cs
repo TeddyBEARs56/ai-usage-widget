@@ -1903,7 +1903,7 @@ public static class GeminiQuota
             {
                 var o = new JsonObject { ["id"] = w.Id, ["minutes"] = w.Minutes, ["used_percentage"] = w.Used, ["resets_at"] = w.Reset };
                 if (w.Name is { } name) o["name"] = name;
-                list.Add(o);
+                list.Add((JsonNode)o);
             }
             var node = new JsonObject { ["account"] = account, ["at"] = at.ToUnixTimeMilliseconds() / 1000.0, ["windows"] = list };
             UsageHistory.Atomic(ResultPath, stream => stream.Write(Encoding.UTF8.GetBytes(node.ToJsonString())));
@@ -2783,7 +2783,7 @@ internal static class UsageCommands
             {
                 if (!alerts.Save(candidate.State)) throw new IOException("alerts.json");
                 var n = candidate.Notice;
-                notices.Add(new JsonObject {
+                notices.Add((JsonNode)new JsonObject {
                     ["kind"] = n.Kind, ["provider"] = n.Provider, ["minutes"] = n.Minutes,
                     ["scope"] = n.Model == null ? "overall" : "model", ["model"] = n.Model,
                     ["title"] = n.Title, ["body"] = n.Body

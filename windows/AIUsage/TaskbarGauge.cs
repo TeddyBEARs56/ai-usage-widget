@@ -6,19 +6,18 @@ using static AIUsage.L10n;
 
 namespace AIUsage;
 
-/// 간단 모드: 작업 표시줄의 알림 영역(트레이·시계) 바로 왼쪽에 붙는 동그란 게이지 줄.
-/// 테두리 길이가 남은 비율, 가운데 숫자가 남은 %. 회사마다 앞에 색 점(주황 Claude, 초록 ChatGPT).
+/// 간단 모드: 작업 표시줄의 알림 영역(트레이·시계) 바로 왼쪽에 붙는 서비스별 잔량 표시.
 /// Windows 11 은 작업 표시줄에 창을 넣는 공식 방법(DeskBand)이 없어서 작업 표시줄 창(Shell_TrayWnd)의
 /// 자식 창으로 붙인다 — 작업 표시줄과 함께 숨고(자동 숨김·전체 화면) 함께 움직인다.
 /// 자식 창의 per-pixel 투명(WS_EX_LAYERED)은 Windows 8 이상이고 app.manifest 의 supportedOS 가 있어야 된다.
 sealed class TaskbarGauge : Form
 {
-    /// 원 하나: 마우스를 올리면 보일 글과 남은 %(값이 없으면 null)
+    /// 한도 하나: 마우스를 올리면 보일 글과 남은 %(값이 없으면 null)
     public readonly record struct Ring(string Tip, int? Left, string Label = "", bool Warning = false);
-    /// 회사 하나: 앞의 색 점과 원들
+    /// 서비스별 아이콘과 선택한 한도
     public readonly record struct Group(Pane Provider, IReadOnlyList<Ring> Rings);
 
-    // 96 DPI 기준 픽셀. RingSize 는 「크게」의 원 지름(작업 표시줄 높이 48 에서 위아래 3씩 남김), 「작게」는 그 75%
+    // 96 DPI 기준 알림 영역과의 간격
     const int TrayGap = 6;
 
     public IntPtr Taskbar { get; }
