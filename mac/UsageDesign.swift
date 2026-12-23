@@ -434,6 +434,7 @@ enum PreferenceAction {
   case order([Pane])
   case models
   case setting(PetSetting, Int)
+  case previewGlass(Bool)
   case size(Int)
   case reset, alerts, modelAlerts, login, cli
   case language(String)
@@ -447,33 +448,31 @@ final class SettingsState: ObservableObject {
   var diagnostics: () -> String = { "" }
 }
 
+/// 설정 창. 왼쪽 메뉴 + 오른쪽 묶음 상자, 바뀐 값은 바로 적용한다
 struct UsagePreferences: View {
   @ObservedObject var model: UsageModel
   @ObservedObject var state: SettingsState
   @State private var example = 0
-  @Environment(\.colorScheme) private var scheme
-  private var highlight: Color {
-    scheme == .dark ? Color(red: 0.68, green: 0.72, blue: 1) : .indigo
-  }
-  private var sidebar: Color {
-    scheme == .dark
-      ? Color(red: 0.11, green: 0.12, blue: 0.16) : Color(red: 0.96, green: 0.97, blue: 0.99)
+  private let highlight = Color.gray
+  // 시스템 바탕색은 빌드한 SDK 에 따라 다르게 나온다. 늘 같은 색이 되도록 값을 직접 쓴다
+  private static let frameColor = shade(dark: 0x32, light: 0xEC)
+  private static let contentColor = shade(dark: 0x28, light: 0xF5)
+  private static func shade(dark: Int, light: Int) -> Color {
+    Color(
+      nsColor: NSColor(name: nil) { appearance in
+        let level = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+        return NSColor(srgbRed: CGFloat(level) / 255, green: CGFloat(level) / 255, blue: CGFloat(level) / 255, alpha: 1)
+      })
   }
   private var themePicker: some View {
-    HStack {
-      Text(T("설정창 모양")).fontWeight(.medium)
-      Spacer()
-      Picker(
-        T("설정창 모양"),
-        selection: Binding(
-          get: { SettingsTheme.current }, set: { send(.theme($0)) }
-        )
-      ) {
-        ForEach(SettingsTheme.allCases, id: \.self) { theme in
-          Text(theme.label).tag(theme)
-        }
-      }.labelsHidden().pickerStyle(.segmented).fixedSize()
-    }
+    Picker(
+      T("설정창 모양"),
+      selection: Binding(get: { SettingsTheme.current }, set: { send(.theme($0)) })
+    ) {
+      ForEach(SettingsTheme.allCases, id: \.self) { theme in
+        Text(theme.label).tag(theme)
+      }
+    }.pickerStyle(.segmented)
   }
   private var pages: [String] {
     [
@@ -487,34 +486,22 @@ struct UsagePreferences: View {
   ]
   private var active: [Pane] { model.order.filter { $0 != .sessions && model.shows($0) } }
   private func send(_ action: PreferenceAction) { state.apply(action) }
-  @ViewBuilder private func heading(_ title: String, _ help: String) -> some View {
-    Text(title).font(.system(size: 23, weight: .bold))
-    Text(help).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-  }
   private func option(_ title: String, _ detail: String, _ value: Bool, _ action: PreferenceAction)
     -> some View
   {
-    HStack {
-      VStack(alignment: .leading, spacing: 3) {
-        Text(title).fontWeight(.medium)
-        if !detail.isEmpty {
-          Text(detail).font(.callout).foregroundStyle(.secondary).fixedSize(
-            horizontal: false, vertical: true)
-        }
-      }
-      Spacer()
-      Toggle(title, isOn: Binding(get: { value }, set: { _ in send(action) })).labelsHidden()
-        .toggleStyle(.switch)
-    }.padding(.vertical, 5)
+    Toggle(isOn: Binding(get: { value }, set: { _ in send(action) })) {
+      Text(title)
+      if !detail.isEmpty { Text(detail) }
+    }
   }
   private func card<V: View>(
     _ selected: Bool, _ action: @escaping () -> Void, @ViewBuilder content: () -> V
   ) -> some View {
     Button(action: action) {
-      content().frame(maxWidth: .infinity).padding(10)
+      content().frame(maxWidth: .infinity).padding(8)
         .background(
           RoundedRectangle(cornerRadius: 10).fill(
-            selected ? highlight.opacity(0.1) : Color.primary.opacity(0.018))
+            selected ? highlight.opacity(0.18) : Color.primary.opacity(0.018))
         )
         .overlay(
           RoundedRectangle(cornerRadius: 10).stroke(
@@ -562,135 +549,131 @@ struct UsagePreferences: View {
 
   private var allLimitsToggle: some View {
     Toggle("All gauges", isOn: Binding(get: { Design.allLimits }, set: { send(.allLimits($0)) }))
-      .toggleStyle(.switch).controlSize(.small)
   }
   var body: some View {
-    VStack(spacing: 0) {
-      HStack {
-        VStack(alignment: .leading, spacing: 5) {
-          Text(T("설정")).font(.title2.bold()).padding(10)
-          ForEach(pages.indices, id: \.self) { index in
-            Button {
-              state.page = index
-            } label: {
-              HStack(spacing: 9) {
-                Image(systemName: icons[index]).frame(width: 18)
-                Text(pages[index]).lineLimit(2).minimumScaleFactor(0.9).font(
-                  .system(size: 13, weight: .medium))
-                Spacer()
-              }.padding(.horizontal, 9).frame(height: 37)
-                .foregroundStyle(state.page == index ? highlight : Color.primary)
-                .background(
-                  state.page == index ? highlight.opacity(0.12) : Color.clear,
-                  in: RoundedRectangle(cornerRadius: 8)
-                )
-                .contentShape(Rectangle())
-            }.buttonStyle(.plain)
-          }
-          Spacer()
-          Button(T("모양 초기화")) { send(.resetDesign) }.buttonStyle(.link).padding(10)
-        }.padding(12).frame(width: 221).background(sidebar)
-        Divider()
-        ScrollView {
-          VStack(alignment: .leading, spacing: 14) {
-            switch state.page {
-            case 0: general
-            case 1: menu
-            case 2: appearance
-            case 3: layout
-            case 4: sizing
-            case 5: notifications
-            case 6: trends
-            case 7: connections
-            default: vertical
-            }
-          }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
-        }.id(state.page)
-      }
+    HStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 5) {
+        Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(
+          width: 54, height: 54)
+        Text(T("AI 사용량")).font(.headline)
+        Text(Updater.current).font(.caption).foregroundStyle(.secondary).padding(.bottom, 14)
+        ForEach(pages.indices, id: \.self) { index in
+          Button {
+            state.page = index
+          } label: {
+            HStack {
+              Image(systemName: icons[index]).frame(width: 21)
+              Text(pages[index]).lineLimit(1).minimumScaleFactor(0.7)
+              Spacer(minLength: 0)
+            }.padding(9).background(
+              state.page == index ? highlight.opacity(0.25) : .clear,
+              in: RoundedRectangle(cornerRadius: 8)
+            ).contentShape(Rectangle())
+          }.buttonStyle(.plain).accessibilityAddTraits(state.page == index ? .isSelected : [])
+        }
+        Spacer(minLength: 0)
+      }.padding(15).frame(width: 176).background(.bar)
       Divider()
-      HStack {
-        Text(T("변경 사항은 자동으로 저장됩니다.")).foregroundStyle(.secondary)
-        Spacer()
-        Button(T("완료")) { NSApp.keyWindow?.performClose(nil) }.keyboardShortcut(.defaultAction)
-      }.padding(14)
-    }.frame(minWidth: 855, minHeight: 610).background(Color(nsColor: .textBackgroundColor))
-      .environment(
-        \.locale, L10n.locale)
+      VStack(alignment: .leading, spacing: 0) {
+        HStack {
+          Text(pages[state.page]).font(.title2.bold())
+          Spacer()
+          Text(T("변경 즉시 적용")).font(.caption).foregroundStyle(.secondary)
+        }.padding(20)
+        Form {
+          switch state.page {
+          case 0: general
+          case 1: menu
+          case 2: appearance
+          case 3: layout
+          case 4: sizing
+          case 5: notifications
+          case 6: trends
+          case 7: connections
+          default: vertical
+          }
+        }.formStyle(.grouped).scrollContentBackground(.hidden).background(Self.contentColor).id(state.page)
+        Divider()
+        HStack {
+          Spacer()
+          Button(T("닫기")) { NSApp.keyWindow?.performClose(nil) }
+        }.padding(14)
+      }
+    }.frame(minWidth: 680, idealWidth: 740, minHeight: 510, idealHeight: 540)
+      .background(Self.frameColor)
+      .environment(\.locale, L10n.locale)
   }
 
   @ViewBuilder private var general: some View {
-    Text(T("일반")).font(.system(size: 23, weight: .bold))
-    themePicker
-    Divider()
-    Text(T("AI 사용량을 표시할 위치를 선택하세요.")).foregroundStyle(.secondary)
-    ForEach(0..<3, id: \.self) { i in
-      card(Display.mode == [1, 0, 2][i], { send(.mode([1, 0, 2][i])) }) {
-        HStack {
-          Image(systemName: Display.mode == [1, 0, 2][i] ? "checkmark.circle.fill" : "circle")
-            .foregroundStyle(highlight)
-          VStack(alignment: .leading) {
-            Text([T("메뉴 막대"), T("떠 있는 창"), T("상태 아이콘만 표시")][i]).fontWeight(.semibold)
-            Text(
-              [
-                T("선택한 한도를 표시합니다. 누르면 세부 정보가 열립니다."),
-                T("위젯을 다른 창 위에 계속 표시합니다."),
-                T("메뉴 막대에 아이콘 하나만 남기고 계속 확인합니다."),
-              ][i]
-            ).foregroundStyle(.secondary)
-          }
-          Spacer()
-        }
-      }
+    Section {
+      Picker(
+        T("표시 방식"), selection: Binding(get: { Display.mode }, set: { send(.mode($0)) })
+      ) {
+        Text(T("메뉴 막대")).tag(1)
+        Text(T("떠 있는 창")).tag(0)
+        Text(T("상태 아이콘만 표시")).tag(2)
+      }.pickerStyle(.segmented)
+    } footer: {
+      Text(
+        [
+          T("위젯을 다른 창 위에 계속 표시합니다."),
+          T("선택한 한도를 표시합니다. 누르면 세부 정보가 열립니다."),
+          T("메뉴 막대에 아이콘 하나만 남기고 계속 확인합니다."),
+        ][Display.mode])
     }
-    option(
-      T("Dock에 표시"), T("Dock 아이콘을 숨겨도 사용량 확인은 계속됩니다."), Design.dock,
-      .dock(!Design.dock))
-    option(
-      T("로그인할 때 자동으로 열기"), T("마지막으로 선택한 표시 방식으로 시작합니다."), SMAppService.mainApp.status == .enabled,
-      .login)
-    HStack {
-      Text(T("언어")).fontWeight(.medium)
-      Spacer()
+    Section {
+      themePicker
       Picker(T("언어"), selection: Binding(get: { L10n.choice }, set: { send(.language($0)) })) {
         Text(T("시스템 언어 사용")).tag("auto")
         ForEach(L10n.codes, id: \.self) { code in
           Text(L10n.nativeNames[code] ?? code).tag(code)
         }
-      }.labelsHidden().frame(width: 190)
+      }
+    } footer: {
+      Text(T("언어를 선택하면 설정창, 위젯, 메뉴, 알림에 바로 적용됩니다."))
     }
-    Text(T("언어를 선택하면 설정창, 위젯, 메뉴, 알림에 바로 적용됩니다.")).font(
-      .caption
-    ).foregroundStyle(.secondary)
+    Section {
+      option(
+        T("Dock에 표시"), T("Dock 아이콘을 숨겨도 사용량 확인은 계속됩니다."), Design.dock,
+        .dock(!Design.dock))
+      option(
+        T("로그인할 때 자동으로 열기"), T("마지막으로 선택한 표시 방식으로 시작합니다."),
+        SMAppService.mainApp.status == .enabled, .login)
+    }
     Button(T("AI 사용량 종료")) { send(.quit) }
   }
   @ViewBuilder private var menu: some View {
-    heading(T("메뉴 막대"), T("서비스마다 한도 하나를 고정하거나 잔량이 가장 적은 한도를 자동으로 표시합니다."))
-    strip(style: Design.menu, vertical: Design.vertical)
-    allLimitsToggle
-    ForEach(active, id: \.self) { pane in
-      Divider()
-      providerPicker(pane)
+    Section {
+      strip(style: Design.menu, vertical: Design.vertical)
+      allLimitsToggle
+    } footer: {
+      Text(T("서비스마다 한도 하나를 고정하거나 잔량이 가장 적은 한도를 자동으로 표시합니다."))
     }
-    option(
-      T("다른 한도의 잔량 부족 표시"), T("다른 한도가 10% 이하로 남으면 주황색 점이 나타납니다."),
-      Design.warn, .warn(!Design.warn))
-    Text(
-      T("고정한 한도를 확인할 수 없으면 잔량이 가장 적은 한도를 대신 표시합니다. 전체 게이지를 선택하면 모든 기간을 표시합니다.")
-    ).foregroundStyle(.secondary)
+    Section {
+      ForEach(active, id: \.self) { pane in providerPicker(pane) }
+    }
+    Section {
+      option(
+        T("다른 한도의 잔량 부족 표시"), T("다른 한도가 10% 이하로 남으면 주황색 점이 나타납니다."),
+        Design.warn, .warn(!Design.warn))
+    } footer: {
+      Text(
+        T("고정한 한도를 확인할 수 없으면 잔량이 가장 적은 한도를 대신 표시합니다. 전체 게이지를 선택하면 모든 기간을 표시합니다."))
+    }
   }
   private func providerPicker(_ p: Pane) -> some View {
     let list = model.snapshot(p).visibleWindows(showModels: model.showModels)
     let visible = Design.services(model)
     let on = visible.contains(p)
     let pin = Design.pin(p)
-    return VStack(alignment: .leading, spacing: 8) {
+    return VStack(alignment: .leading, spacing: 5) {
       HStack {
         Toggle(p.title, isOn: Binding(get: { on }, set: { send(.showMenu(p, $0)) })).toggleStyle(
           .switch
         ).labelsHidden()
           .disabled(on && visible.count == 1)
         ProviderMark(pane: p)
-        Text(p.title).fontWeight(.semibold)
+        Text(p.title)
         Spacer()
         Picker(T("한도"), selection: Binding(get: { pin }, set: { send(.pin(p, $0)) })) {
           Text(T("최소 잔량 자동 선택")).tag("")
@@ -700,8 +683,9 @@ struct UsagePreferences: View {
           ForEach(list) { w in
             Text("\(w.displayLabel) · \(w.leftPercent(now:model.now))%").tag(w.designKey)
           }
-        }.frame(width: 250).labelsHidden().disabled(!on || Design.allLimits)
+        }.fixedSize().labelsHidden().disabled(!on || Design.allLimits)
       }
+      Group {
       if Design.allLimits && on && !list.isEmpty {
         Text(list.map(\.menuLabel).joined(separator: " · ")).foregroundStyle(.secondary)
       } else if let selected = Design.select(list, pin: pin, now: model.now), on {
@@ -710,59 +694,62 @@ struct UsagePreferences: View {
       } else {
         Text(on ? T("사용량을 불러오는 중") : T("메뉴 막대에서 숨김")).foregroundStyle(.secondary)
       }
+      }.font(.caption)
     }
   }
   @ViewBuilder private var appearance: some View {
-    heading(T("모양"), T("위젯의 잔량 막대와 메뉴 막대의 모양을 따로 선택할 수 있습니다."))
-    themePicker
-    Text(T("위젯 잔량 막대")).bold()
-    LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
-      ForEach(Design.bars.indices, id: \.self) { i in
-        card(Design.bar == i, { send(.style("widgetBar", i)) }) {
-          VStack {
-            QuotaBar(value: 0.64, tint: highlight, style: i)
-            Text(Design.bars[i]).font(.callout)
+    Section(T("위젯 잔량 막대")) {
+      LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4)) {
+        ForEach(Design.bars.indices, id: \.self) { i in
+          card(Design.bar == i, { send(.style("widgetBar", i)) }) {
+            VStack {
+              QuotaBar(value: 0.64, tint: highlight, style: i)
+              Text(Design.bars[i]).font(.callout).lineLimit(1).minimumScaleFactor(0.8)
+            }
           }
         }
       }
     }
-    Divider()
-    HStack {
-      Text("Menu Bar Style").font(.headline)
-      Spacer()
+    Section(T("메뉴 막대 모양")) {
+      Picker(
+        T("메뉴 막대 모양"),
+        selection: Binding(get: { Design.menu }, set: { send(.style("menuStyle", $0)) })
+      ) {
+        ForEach(Design.menus.indices, id: \.self) { i in
+          Text(Design.menus[i]).tag(i)
+        }
+      }.labelsHidden().pickerStyle(.segmented)
+      strip(style: Design.menu, vertical: Design.vertical)
       allLimitsToggle
-    }
-    Picker(
-      "Menu Bar Style",
-      selection: Binding(get: { Design.menu }, set: { send(.style("menuStyle", $0)) })
-    ) {
-      ForEach(Design.menus.indices, id: \.self) { i in
-        Text(Design.menus[i]).tag(i)
+      HStack {
+        Text("Live preview").foregroundStyle(.secondary)
+        Spacer()
+        Button("Vertical options →") { state.page = 8 }.buttonStyle(.link)
       }
-    }.labelsHidden().pickerStyle(.segmented)
-    strip(style: Design.menu, vertical: Design.vertical)
-    HStack {
-      Text("Live preview").foregroundStyle(.secondary)
-      Spacer()
-      Button("Vertical options →") { state.page = 8 }.buttonStyle(.link)
-    }.font(.callout)
+    }
+    Section { themePicker }
+    Button(T("모양 초기화")) { send(.resetDesign) }
   }
   @ViewBuilder private var vertical: some View {
-    heading("Vertical Gauges", "Choose a meter style and compare it at different levels.")
-    Picker(
-      "Style",
-      selection: Binding(get: { Design.vertical }, set: { send(.style("verticalStyle", $0)) })
-    ) {
-      ForEach(Design.gauges.indices, id: \.self) { i in Text(Design.gauges[i]).tag(i) }
-    }.pickerStyle(.segmented).labelsHidden()
-    strip(style: 4, vertical: Design.vertical)
-    Text("Examples").font(.headline)
-    Picker("Example", selection: $example) {
-      Text("Low").tag(0)
-      Text("Empty & full").tag(1)
-      Text("Typical").tag(2)
-    }.pickerStyle(.segmented).labelsHidden()
-    strip(style: 4, vertical: Design.vertical, live: false)
+    Section {
+      Picker(
+        "Style",
+        selection: Binding(get: { Design.vertical }, set: { send(.style("verticalStyle", $0)) })
+      ) {
+        ForEach(Design.gauges.indices, id: \.self) { i in Text(Design.gauges[i]).tag(i) }
+      }.pickerStyle(.segmented).labelsHidden()
+      strip(style: 4, vertical: Design.vertical)
+    } footer: {
+      Text("Choose a meter style and compare it at different levels.")
+    }
+    Section("Examples") {
+      Picker("Example", selection: $example) {
+        Text("Low").tag(0)
+        Text("Empty & full").tag(1)
+        Text("Typical").tag(2)
+      }.pickerStyle(.segmented).labelsHidden()
+      strip(style: 4, vertical: Design.vertical, live: false)
+    }
     Button("Apply Vertical") { send(.style("menuStyle", 4)) }.disabled(Design.menu == 4)
   }
 
@@ -782,7 +769,7 @@ struct UsagePreferences: View {
     return HStack {
       Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
       ProviderMark(pane: pane)
-      Text(pane.title).bold()
+      Text(pane.title)
       Spacer()
       Button(folded[pane] == true ? T("펼치기") : T("접기")) { send(.fold(pane)) }.disabled(!on)
       Button {
@@ -798,8 +785,7 @@ struct UsagePreferences: View {
       Toggle(pane.title, isOn: Binding(get: { on }, set: { _ in send(.visibility(pane)) }))
         .labelsHidden().toggleStyle(.switch)
         .disabled(pane != .sessions && on && active.count == 1)
-    }.padding(10).background(RoundedRectangle(cornerRadius: 10).stroke(.secondary.opacity(0.24)))
-      .contentShape(Rectangle()).draggable(pane.rawValue)
+    }.contentShape(Rectangle()).draggable(pane.rawValue)
       .dropDestination(for: String.self) { values, _ in
         guard let id = values.first, let source = Pane(rawValue: id) else { return false }
         move(source, index)
@@ -807,40 +793,51 @@ struct UsagePreferences: View {
       }
   }
   @ViewBuilder private var layout: some View {
-    heading(
-      T("표시 항목 및 순서"), T("항목을 끌거나 화살표로 이동하세요. 위젯과 메뉴 막대에 같은 순서로 표시됩니다."))
-    strip(style: Design.menu, vertical: Design.vertical)
-    HStack {
-      Text(T("위젯 표시 항목")).bold()
-      Spacer()
-      Button(T("기본 순서")) { send(.order(Pane.standard)) }
+    Section {
+      strip(style: Design.menu, vertical: Design.vertical)
+    } footer: {
+      Text(T("항목을 끌거나 화살표로 이동하세요. 위젯과 메뉴 막대에 같은 순서로 표시됩니다."))
     }
-    ForEach(Array(model.order.enumerated()), id: \.element) { index, pane in orderRow(pane, index) }
-    HStack {
-      Button(T("모두 펼치기")) { send(.foldAll(false)) }
-      Button(T("모두 접기")) { send(.foldAll(true)) }
+    Section(T("위젯 표시 항목")) {
+      ForEach(Array(model.order.enumerated()), id: \.element) { index, pane in orderRow(pane, index) }
+      HStack {
+        Button(T("모두 펼치기")) { send(.foldAll(false)) }
+        Button(T("모두 접기")) { send(.foldAll(true)) }
+        Spacer()
+        Button(T("기본 순서")) { send(.order(Pane.standard)) }
+      }
     }
-    option(
-      T("모델별 한도"), T("제공되는 경우 Fable과 Claude·GPT 공유 한도를 표시합니다."),
-      model.showModels, .models)
-    Text(
-      T("여기서 서비스를 끄면 사용량 조회와 알림도 중지됩니다. 메뉴 막대에서만 숨기려면 ‘메뉴 막대’에서 설정하세요.")
-    ).foregroundStyle(.secondary)
+    Section {
+      option(
+        T("모델별 한도"), T("제공되는 경우 Fable과 Claude·GPT 공유 한도를 표시합니다."),
+        model.showModels, .models)
+    } footer: {
+      Text(
+        T("여기서 서비스를 끄면 사용량 조회와 알림도 중지됩니다. 메뉴 막대에서만 숨기려면 ‘메뉴 막대’에서 설정하세요."))
+    }
   }
   private func steps(
     _ text: String, _ values: [Int], _ value: Int, _ action: @escaping (Int) -> Void
   ) -> some View {
-    HStack {
-      Text(text).fontWeight(.semibold)
-      Spacer()
-      Picker(text, selection: Binding(get: { value }, set: action)) {
-        ForEach(values, id: \.self) { i in Text("\(i)%").tag(i) }
-      }.labelsHidden().frame(width: 280).pickerStyle(.segmented)
-    }.padding(.vertical, 4)
+    Picker(text, selection: Binding(get: { value }, set: action)) {
+      ForEach(values, id: \.self) { i in Text("\(i)%").tag(i) }
+    }
+  }
+  private func percent(_ text: String, _ setting: PetSetting, _ value: Int) -> some View {
+    LabeledContent(text) {
+      HStack {
+        Slider(
+          value: Binding(get: { Double(value) }, set: { send(.setting(setting, Int($0.rounded()))) }),
+          in: 0...100
+        ) { editing in send(.previewGlass(editing)) }
+        .labelsHidden().accessibilityLabel(text).frame(width: 232)
+        Text("\(value)%").monospacedDigit().frame(width: 42, alignment: .trailing)
+      }
+    }
   }
   @ViewBuilder private var sizing: some View {
     let look = model.appearance
-    heading(T("크기 및 투명도"), T("글자는 선명하게 유지하고 배경만 투명하게 조절합니다."))
+    Section {
     VStack(spacing: 0) {
       strip(style: Design.menu, vertical: Design.vertical)
       VStack(alignment: .leading, spacing: look.length(9)) {
@@ -861,81 +858,106 @@ struct UsagePreferences: View {
         width: look.length(330)
       )
       .background(
-        Color(red: 0.09, green: 0.11, blue: 0.17).opacity(look.opacity),
-        in: RoundedRectangle(cornerRadius: 16)
+        GlassFill(transparency: look.background, tint: look.tint)
+          .clipShape(RoundedRectangle(cornerRadius: 16))
       )
       .foregroundStyle(.white).environment(\.colorScheme, .dark).padding(14)
     }.background(
       LinearGradient(
         colors: [.indigo, .blue.opacity(0.7), .pink.opacity(0.55)], startPoint: .topLeading,
-        endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 12))
-    let levels = [0, 30, 52, 74]
-    steps(T("배경 투명도"), levels, levels[look.background]) {
-      send(.setting(.background, levels.firstIndex(of: $0) ?? 0))
+        endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 10))
+    } footer: {
+      Text(T("글자는 선명하게 유지하고 배경만 투명하게 조절합니다."))
     }
-    steps(T("창 크기"), PetSetting.window.values, look.window) { send(.setting(.window, $0)) }
-    steps(T("글자 크기"), PetSetting.text.values, look.text) { send(.setting(.text, $0)) }
-    steps(T("메뉴 막대 크기"), [75, 100], Display.size) { send(.size($0)) }
-    HStack {
-      Button(T("위치 초기화")) { send(.reset) }
-      Spacer()
-      Button(T("크기와 투명도 초기화")) {
-        send(.setting(.window, 100))
-        send(.setting(.text, 100))
-        send(.setting(.background, 0))
-        send(.size(100))
+    Section(T("창 배경")) {
+      percent(T("배경 투명도"), .background, look.background)
+      percent(T("배경 블러"), .blur, look.blur)
+      LabeledContent(PetSetting.tint.title) {
+        GlassTintPicker(tint: look.tint, names: PetSetting.tint.labels, custom: T("직접 고르기")) { color in
+          send(.previewGlass(true))
+          send(.setting(.tint, color))
+          send(.previewGlass(false))
+        }
       }
+    }
+    Section(T("떠 있는 창")) {
+      steps(T("창 크기"), PetSetting.window.values, look.window) { send(.setting(.window, $0)) }
+      steps(T("글자 크기"), PetSetting.text.values, look.text) { send(.setting(.text, $0)) }
+      Button(T("위치 초기화")) { send(.reset) }
+    }
+    Section(T("메뉴 막대")) {
+      steps(T("메뉴 막대 크기"), [75, 100], Display.size) { send(.size($0)) }
+    }
+    Button(T("크기와 투명도 초기화")) {
+      send(.setting(.window, 100))
+      send(.setting(.text, 100))
+      send(.setting(.background, PetAppearance().background))
+      send(.setting(.blur, PetAppearance().blur))
+      send(.setting(.tint, PetAppearance().tint))
+      send(.size(100))
     }
   }
   @ViewBuilder private var notifications: some View {
     let enabled = Design.defaults.object(forKey: "limitAlerts") as? Bool ?? true
-    heading(T("알림"), T("macOS에서 잔량 부족과 한도 초기화를 알립니다."))
-    option(
-      T("한도 알림"), T("한도가 10% 이하로 남거나 초기화되면 알립니다."), enabled,
-      .alerts)
-    option(
-      T("모델별 한도 알림"), T("모델별 한도를 숨겨도 Fable과 Claude·GPT 공유 한도 알림을 받습니다."),
-      Design.defaults.bool(forKey: Shown.modelAlertsKey), .modelAlerts
-    ).disabled(!enabled)
-    option(
-      T("잔량 부족 표시"), T("고정한 항목 외에 잔량이 부족한 한도가 있으면 표시합니다."), Design.warn,
-      .warn(!Design.warn))
+    Section {
+      option(
+        T("한도 알림"), T("한도가 10% 이하로 남거나 초기화되면 알립니다."), enabled,
+        .alerts)
+      option(
+        T("모델별 한도 알림"), T("모델별 한도를 숨겨도 Fable과 Claude·GPT 공유 한도 알림을 받습니다."),
+        Design.defaults.bool(forKey: Shown.modelAlertsKey), .modelAlerts
+      ).disabled(!enabled)
+    } footer: {
+      Text(T("macOS에서 잔량 부족과 한도 초기화를 알립니다."))
+    }
+    Section {
+      option(
+        T("잔량 부족 표시"), T("고정한 항목 외에 잔량이 부족한 한도가 있으면 표시합니다."), Design.warn,
+        .warn(!Design.warn))
+    }
   }
   @ViewBuilder private var connections: some View {
-    heading(T("연결 및 업데이트"), T("이 컴퓨터에서 로그인한 CLI로 사용량을 확인합니다."))
-    HStack {
-      Button(T("지금 새로고침")) { send(.refresh) }
-      if ClaudeCodeLink.state() == .notConnected || ClaudeCodeLink.state() == .broken {
-        Button(T("Claude Code 에 연결…")) { send(.connect) }
-      }
-    }
-    option(T("CLI 자동 업데이트"), T("Claude, Codex 및 Antigravity"), CLIUpdater.enabled, .cli)
-    HStack {
-      Text(T("AI 사용량") + " " + Updater.current)
-      Spacer()
-      Button(T("업데이트 확인…")) { send(.update) }
-    }
-    Text(T("자세히")).bold()
-    Text(state.diagnostics()).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
-      .frame(maxWidth: .infinity, alignment: .leading)
-  }
-  @ViewBuilder private var trends: some View {
-    heading(
-      T("사용 추이"), T("주간 사용량, 초기화 날짜, 지난 4주간의 일별 사용량을 확인하세요."))
-    ForEach(active, id: \.self) { p in
-      let weekly = model.snapshot(p).windows.first { $0.name == nil && $0.minutes == 10080 }
+    Section {
       HStack {
-        ProviderMark(pane: p)
-        Text(p.title).bold()
-        Spacer()
-        if let weekly {
-          Text(T("{0}% 사용", 100 - weekly.leftPercent(now: model.now)))
-        } else {
-          Text(T("주간 기록 없음"))
+        Button(T("지금 새로고침")) { send(.refresh) }
+        if ClaudeCodeLink.state() == .notConnected || ClaudeCodeLink.state() == .broken {
+          Button(T("Claude Code 에 연결…")) { send(.connect) }
         }
       }
-      Divider()
+    } footer: {
+      Text(T("이 컴퓨터에서 로그인한 CLI로 사용량을 확인합니다."))
     }
-    Button(T("사용 추이 열기")) { send(.trends) }.buttonStyle(.borderedProminent)
+    Section {
+      option(T("CLI 자동 업데이트"), T("Claude, Codex 및 Antigravity"), CLIUpdater.enabled, .cli)
+      LabeledContent(T("AI 사용량") + " " + Updater.current) {
+        Button(T("업데이트 확인…")) { send(.update) }
+      }
+    }
+    Section(T("자세히")) {
+      Text(state.diagnostics()).font(.system(size: 11, design: .monospaced)).textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+  @ViewBuilder private var trends: some View {
+    Section {
+      ForEach(active, id: \.self) { p in
+        let weekly = model.snapshot(p).windows.first { $0.name == nil && $0.minutes == 10080 }
+        LabeledContent {
+          if let weekly {
+            Text(T("{0}% 사용", 100 - weekly.leftPercent(now: model.now)))
+          } else {
+            Text(T("주간 기록 없음"))
+          }
+        } label: {
+          HStack {
+            ProviderMark(pane: p)
+            Text(p.title)
+          }
+        }
+      }
+    } footer: {
+      Text(T("주간 사용량, 초기화 날짜, 지난 4주간의 일별 사용량을 확인하세요."))
+    }
+    Button(T("사용 추이 열기")) { send(.trends) }
   }
 }

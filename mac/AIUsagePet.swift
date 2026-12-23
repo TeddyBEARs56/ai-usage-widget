@@ -2384,38 +2384,58 @@ enum Pane: String {
 }
 
 enum PetSetting: String, CaseIterable {
-    case background = "petBackgroundLevel", window = "petWindowPercent", text = "petTextPercent"
+    case background = "petTransparency", window = "petWindowPercent", text = "petTextPercent", blur = "petBlur", tint = "petGlassColor"
 
     var values: [Int] {
         switch self {
-        case .background: return [0, 1, 2, 3]
+        case .background: return [0, 30, 52, 74]
+        case .blur: return [0, 25, 50, 80]
+        case .tint: return GlassSurface.tints
         case .window: return [85, 100, 115, 130]
         case .text: return [90, 100, 115, 130]
+        }
+    }
+    /// 투명도·블러는 설정 창 슬라이더로 0~100 아무 값이나 고른다(values 는 메뉴에 나오는 값)
+    func accepts(_ n: Int) -> Bool {
+        switch self {
+        case .background, .blur: return (0...100).contains(n)
+        case .tint: return (-1...0xFFFFFF).contains(n)
+        case .window, .text: return values.contains(n)
         }
     }
     var title: String {
         switch self {
         case .background: return T("배경 투명도")
+        case .blur: return T("배경 블러")
+        case .tint: return T("유리 색")
         case .window: return T("창 크기")
         case .text: return T("글자 크기")
         }
     }
     var labels: [String] {
-        self == .background ? [T("없음"), T("조금"), T("중간"), T("많이")] :
-            [T("작게"), T("보통"), T("크게"), T("아주 크게")]
+        switch self {
+        case .background: return [T("없음"), T("조금"), T("중간"), T("많이")]
+        case .blur: return [T("없음"), T("약하게"), T("보통"), T("강하게")]
+        case .tint: return [T("색 없음"), T("파랑"), T("청록"), T("초록"), T("주황"), T("빨강"), T("분홍"), T("보라"), T("회색")]
+        case .window, .text: return [T("작게"), T("보통"), T("크게"), T("아주 크게")]
+        }
     }
 }
 
 struct PetAppearance {
     var barStyle = Design.bar
-    var background = 0
+    var background = 52
     var window = 100
     var text = 100
+    var blur = 25
+    var tint = -1
 
     subscript(setting: PetSetting) -> Int {
         get {
             switch setting {
             case .background: return background
+            case .blur: return blur
+            case .tint: return tint
             case .window: return window
             case .text: return text
             }
@@ -2423,6 +2443,8 @@ struct PetAppearance {
         set {
             switch setting {
             case .background: background = newValue
+            case .blur: blur = newValue
+            case .tint: tint = newValue
             case .window: window = newValue
             case .text: text = newValue
             }
@@ -2431,16 +2453,19 @@ struct PetAppearance {
 
     static func load() -> Self {
         var result = Self()
+        // 2.1.6 까지의 네 단계 값
+        if let old = UserDefaults.standard.object(forKey: "petBackgroundLevel") as? Int, (0...3).contains(old) {
+            result.background = PetSetting.background.values[old]
+        }
         for setting in PetSetting.allCases {
             guard let n = UserDefaults.standard.object(forKey: setting.rawValue) as? NSNumber,
                   CFGetTypeID(n) != CFBooleanGetTypeID(), !CFNumberIsFloatType(n),
-                  setting.values.contains(n.intValue) else { continue }
+                  setting.accepts(n.intValue) else { continue }
             result[setting] = n.intValue
         }
         return result
     }
 
-    var opacity: Double { [1, 0.70, 0.48, 0.26][background] }
     func length(_ points: CGFloat) -> CGFloat { points * CGFloat(window) / 100 }
     func typeSize(_ points: CGFloat) -> CGFloat { length(points) * CGFloat(text) / 100 }
     /// 모델별 줄(예: 「Fable」)처럼 긴 칸 이름에 맞춰 이름 칸을 늘린 만큼(기본 글자 크기 기준, 최대 64) — 늘린 만큼 창도 넓어진다
@@ -2449,7 +2474,7 @@ struct PetAppearance {
     var width: CGFloat { length(326 + (labelWidth + 62 + 70) * CGFloat(text - 100) / 100 + labelExtra) }
 
     @ViewBuilder func shaded(_ text: Text) -> some View {
-        if background == 3 {
+        if background >= 70 {
             text.background {
                 text.foregroundStyle(.black)
                     .shadow(color: .black, radius: length(2))
@@ -2527,7 +2552,7 @@ func toolTint(_ tool: SessionTool) -> Color {
 
 /// 누를 수 있는 곳: 칸 머리줄(접고 펴기), 세션 줄(그 대화 열기). 창 안 좌표(위에서부터)는 HitTargetKey 로 모은다
 enum HitTarget: Hashable {
-    case settingsIcon, settings, refresh, trends, more, quit
+    case settingsIcon, refresh
     case header(Pane)
     case session(String)
 }
@@ -2575,21 +2600,13 @@ struct PetView: View {
                 }
                 paneView(pane)
             }
-            Divider()
-            HStack {
-                Text(T("설정…")).padding(2).hitTarget(.settings,in:"pet")
-                Spacer()
-                Text(T("추이")).padding(2).hitTarget(.trends,in:"pet")
-                Spacer()
-                Text(T("더 보기 ▾")).padding(2).hitTarget(.more,in:"pet")
-                Spacer()
-                Text(T("종료")).padding(2).hitTarget(.quit,in:"pet")
-            }.font(.system(size:look.typeSize(12),weight:.medium)).foregroundStyle(Color(red:0.77,green:0.83,blue:1))
         }
         .padding(.horizontal, look.length(12))
         .padding(.vertical, look.length(10))
         .frame(width: look.width)
-        .background((inMenu || look.background == 0) ? Color(red:0.09,green:0.11,blue:0.17).opacity(0.96) : Color.clear)
+        .modifier(GlassBackground(transparency: look.background, tint: look.tint, radius: inMenu ? 14 : look.length(14)))
+        // 글래스 위에서는 시스템 보조 글자색이 바탕에 묻혀 더 밝은 색을 쓴다
+        .foregroundStyle(.primary, Color.white.opacity(0.84), Color.white.opacity(0.7))
         .coordinateSpace(name: "pet")
         .onPreferenceChange(HitTargetKey.self) { [model] hits in if inMenu { model.panelHits = hits } else { model.hits = hits } }
         .environment(\.petAppearance, look)
@@ -2730,7 +2747,7 @@ struct WindowRow: View {
         // 아직 안 쓴 창(초기화 시각 없음·사용 0%, 예: Gemini 의 Claude·GPT)은 「–」
         let reset = window.resetsAt == nil && window.usedPercent == 0 ? "–" : resetText(window.resetsAt, now: now)
         HStack(spacing: look.length(8)) {
-            Text(selected ? "✓" : " ").foregroundStyle(.blue).font(.system(size:look.typeSize(10))).frame(width:look.typeSize(8))
+            Text(selected ? "✓" : " ").foregroundStyle(Color(red:0.39,green:0.74,blue:1)).font(.system(size:look.typeSize(10))).frame(width:look.typeSize(8))
             look.shaded(Text(window.displayLabel)).font(.system(size: look.typeSize(11))).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.tail).frame(width: look.typeSize(look.labelWidth), alignment: .leading)
             Bar(fraction: Double(left) / 100, color: tint)
@@ -2838,8 +2855,8 @@ struct SessionRows: View {
 /// 세션 상태 색: 입력 필요 주황, 작업 중 파랑, 작업 완료 초록, 그 밖엔 흐린 회색
 func sessionTint(_ state: SessionState) -> Color {
     switch state {
-    case .waiting: return Color(nsColor: .systemOrange)
-    case .working: return Color(nsColor: .systemBlue)
+    case .waiting: return Color(red:1,green:0.71,blue:0.34)
+    case .working: return Color(red:0.39,green:0.74,blue:1)
     case .done: return Color(red:0.38,green:0.87,blue:0.76)
     case .unknown: return Color(nsColor: .tertiaryLabelColor)
     }
@@ -2893,7 +2910,7 @@ struct SessionIcon: View {
                         .rotationEffect(.degrees(-90))
                         .padding(look.length(1.5))
                 } else {
-                    SpinningArc(color: .systemBlue, lineWidth: max(1.5, look.length(1.6)))
+                    SpinningArc(color: NSColor(srgbRed: 0.39, green: 0.74, blue: 1, alpha: 1), lineWidth: max(1.5, look.length(1.6)))
                 }
             case .waiting:
                 Image(systemName: "exclamationmark.circle.fill").font(.system(size: look.length(11), weight: .semibold)).foregroundStyle(color)
@@ -2974,21 +2991,193 @@ final class SpinnerView: NSView {
 
 // MARK: - 창
 
-/// 글자 위를 눌러도 창이 끌리도록 클릭은 모두 이 뷰가 받는다(누를 곳은 PanelInput 이 가려낸다)
-final class ContainerView: NSVisualEffectView {
-    let input = PanelInput()
+/// 창 바탕 유리: 창 뒤 화면을 흐리고 채도를 올려 쨍하게 비춘다.
+/// 맥 기본 글래스(NSGlassEffectView)는 블러 세기를 고를 수 없고 색이 탁해, 그 바탕에 쓰이는 CABackdropLayer 를 직접 쓴다.
+/// 공개 API 가 아니라서 없으면 어두운 막만 남는다(글자는 그대로 보인다).
+final class GlassView: NSView {
+    private let backdrop = (NSClassFromString("CABackdropLayer") as? CALayer.Type)?.init()
 
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        bounds.contains(convert(point, from: superview)) ? self : nil
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        autoresizingMask = [.width, .height]
+        guard let backdrop else { return }
+        backdrop.setValue(true, forKey: "windowServerAware")
+        backdrop.setValue(1.0, forKey: "scale")
+        backdrop.frame = bounds
+        backdrop.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        layer?.addSublayer(backdrop)
     }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func mouseDown(with event: NSEvent) { input.mouseDown(event, in: window) }
-    override func rightMouseUp(with event: NSEvent) { input.onRightClick?(event) }
-    override func updateTrackingAreas() { super.updateTrackingAreas(); input.track(self) }
-    override func mouseMoved(with event: NSEvent) { input.moved(event) }
-    override func mouseExited(with event: NSEvent) { input.onHover?(nil) }
+    required init?(coder: NSCoder) { nil }
+
+    func set(blur: Int, tint: Int, radius: CGFloat) {
+        layer?.cornerRadius = radius
+        backdrop?.filters = [
+            Self.filter("gaussianBlur", ["inputRadius": GlassSurface.radius(blur), "inputNormalizeEdges": true]),
+            Self.filter("colorSaturate", ["inputAmount": tint < 0 ? GlassSurface.saturation : 1.3]),
+        ].compactMap { $0 }
+    }
+
+    private static func filter(_ type: String, _ values: [String: Any]) -> NSObject? {
+        let make = NSSelectorFromString("filterWithType:")
+        guard let filters = NSClassFromString("CAFilter") as? NSObject.Type, filters.responds(to: make),
+              let filter = filters.perform(make, with: type)?.takeUnretainedValue() as? NSObject else { return nil }
+        for (key, value) in values { filter.setValue(value, forKey: key) }
+        return filter
+    }
 }
 
+enum GlassSurface {
+    /// 「배경 블러」 0~100% → 흐림 반지름. 약한 쪽을 곱게 고를 수 있게 천천히 커진다(25% 5 · 50% 14 · 100% 40)
+    static func radius(_ blur: Int) -> Double { 40 * pow(Double(blur) / 100, 1.5) }
+    static let saturation = 2.4
+    /// 글자가 묻히지 않게 까는 어두운 막. 「배경 투명도」 0% 는 거의 비치지 않고 100% 는 막이 없다
+    static func dim(_ transparency: Int) -> Double { 0.92 * (1 - Double(transparency) / 100) }
+
+    /// 「유리 색」. -1 은 색을 넣지 않고 뒤 화면 색을 그대로 비춘다. 나머지는 0xRRGGBB(직접 고른 색도 같은 꼴로 기억한다)
+    static let tints = [-1, 0x2F6BFF, 0x0FA3A3, 0x2E9E4F, 0xE07B1F, 0xDC3F45, 0xD9468F, 0x7C4DF0, 0x566173]
+    static let customTint = 0x2F6BFF
+    static func color(_ rgb: Int) -> Color {
+        Color(.sRGB, red: Double(rgb >> 16 & 255) / 255, green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+    static func rgb(_ color: Color) -> Int? {
+        guard let c = NSColor(color).usingColorSpace(.sRGB) else { return nil }
+        return [c.redComponent, c.greenComponent, c.blueComponent].reduce(0) { $0 << 8 | Int((min(max($1, 0), 1) * 255).rounded()) }
+    }
+    /// 유리에 까는 색. 밝은 색을 골라도 흰 글자가 읽히게 어둡게 낮춘다
+    static func shade(_ rgb: Int) -> Color {
+        let parts = [16, 8, 0].map { pow(Double(rgb >> $0 & 255) / 255, 2.2) }
+        let light = 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+        let k = min(1, 0.18 / max(light, 0.001))
+        return Color(.sRGBLinear, red: parts[0] * k, green: parts[1] * k, blue: parts[2] * k)
+    }
+
+    /// 내용 뒤에 유리를 깔고 블러를 맞춘다. 설정이 바뀌면 다시 부른다
+    static func mount(_ content: NSView, in root: NSView, blur: Int, tint: Int, radius: CGFloat) {
+        let glass = root.subviews.lazy.compactMap { $0 as? GlassView }.first ?? GlassView(frame: root.bounds)
+        if content.superview !== root {
+            content.autoresizingMask = [.width, .height]
+            content.frame = root.bounds
+            root.addSubview(content)
+        }
+        if glass.superview == nil { root.addSubview(glass, positioned: .below, relativeTo: content) }
+        glass.set(blur: blur, tint: tint, radius: radius)
+        root.window?.invalidateShadow()
+    }
+}
+
+/// 유리에 까는 색과 어두운 막. 색을 고르면 막을 얇게 하고 그만큼 색을 채운다
+struct GlassFill: View {
+    let transparency: Int
+    let tint: Int
+
+    var body: some View {
+        let dim = GlassSurface.dim(transparency)
+        ZStack {
+            if tint >= 0 { GlassSurface.shade(tint).opacity(0.5 + 0.45 * dim) }
+            Color.black.opacity(tint < 0 ? dim : dim * 0.55)
+        }
+    }
+}
+
+/// 「직접 고르기」가 여는 맥 색상 창. 색을 움직이는 동안 바로바로 알린다
+final class GlassColorPanel: NSObject {
+    static let shared = GlassColorPanel()
+    private var choose: (Int) -> Void = { _ in }
+
+    func open(_ rgb: Int, _ choose: @escaping (Int) -> Void) {
+        let panel = NSColorPanel.shared
+        panel.setTarget(nil)  // 여는 동안 색을 맞추는 것은 고른 것이 아니다
+        panel.showsAlpha = false
+        panel.isContinuous = true
+        panel.color = NSColor(GlassSurface.color(rgb))
+        self.choose = choose
+        panel.setTarget(self)
+        panel.setAction(#selector(changed(_:)))
+        panel.orderFront(nil)
+    }
+
+    @objc private func changed(_ panel: NSColorPanel) {
+        if let rgb = GlassSurface.rgb(Color(nsColor: panel.color)) { choose(rgb) }
+    }
+}
+
+/// 유리 색 고르기: 준비된 색 동그라미 + 직접 고르기
+struct GlassTintPicker: View {
+    let tint: Int
+    let names: [String]
+    let custom: String
+    let choose: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ForEach(Array(zip(GlassSurface.tints, names)), id: \.0) { value, name in
+                Button { choose(value) } label: {
+                    ZStack {
+                        if value < 0 {
+                            Circle().fill(Color.primary.opacity(0.08))
+                            Capsule().fill(Color.red).frame(width: 1.5, height: 17).rotationEffect(.degrees(45))
+                        } else {
+                            Circle().fill(GlassSurface.color(value))
+                        }
+                        Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1)
+                    }
+                    .frame(width: 18, height: 18)
+                    .padding(3)
+                    .overlay { Circle().strokeBorder(tint == value ? Color.accentColor : .clear, lineWidth: 2) }
+                    .contentShape(Circle())
+                }
+                .buttonStyle(.plain).help(name).accessibilityLabel(name)
+                .accessibilityAddTraits(tint == value ? .isSelected : [])
+            }
+            let own = !GlassSurface.tints.contains(tint)
+            Button { GlassColorPanel.shared.open(tint < 0 ? GlassSurface.customTint : tint, choose) } label: {
+                ZStack {
+                    Circle().fill(AngularGradient(colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red], center: .center))
+                    if own { Circle().fill(GlassSurface.color(tint)).padding(4) }
+                    Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1)
+                }
+                .frame(width: 18, height: 18)
+                .padding(3)
+                .overlay { Circle().strokeBorder(own ? Color.accentColor : .clear, lineWidth: 2) }
+                .contentShape(Circle())
+            }
+            .buttonStyle(.plain).help(custom).accessibilityLabel(custom)
+            .accessibilityAddTraits(own ? .isSelected : [])
+        }
+    }
+}
+
+/// 어두운 막 + 위쪽의 빛 + 두꺼운 유리 가장자리처럼 번지는 테두리 빛
+struct GlassBackground: ViewModifier {
+    let transparency: Int
+    let tint: Int
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        content
+            .shadow(color: .black.opacity(0.55), radius: 1.5, y: 0.5)
+            .background {
+                ZStack {
+                    GlassFill(transparency: transparency, tint: tint).clipShape(shape)
+                    shape.fill(LinearGradient(stops: [.init(color: .white.opacity(0.26), location: 0), .init(color: .white.opacity(0.05), location: 0.16),
+                                                      .init(color: .clear, location: 0.5), .init(color: .white.opacity(0.09), location: 1)],
+                                              startPoint: UnitPoint(x: 0.2, y: 0), endPoint: UnitPoint(x: 0.6, y: 1)))
+                    shape.strokeBorder(Color.white.opacity(0.38), lineWidth: 5).blur(radius: 5).clipShape(shape)
+                }
+            }
+            .overlay {
+                shape.strokeBorder(LinearGradient(stops: [.init(color: .white.opacity(0.95), location: 0), .init(color: .white.opacity(0.25), location: 0.35),
+                                                          .init(color: .white.opacity(0.14), location: 0.65), .init(color: .white.opacity(0.75), location: 1)],
+                                                  startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.2)
+                    .allowsHitTesting(false)
+            }
+    }
+}
+
+/// 글자 위를 눌러도 창이 끌리도록 클릭은 모두 이 뷰가 받는다(누를 곳은 PanelInput 이 가려낸다)
 final class TranslucentRoot: NSView {
     let input = PanelInput()
 
@@ -3046,18 +3235,6 @@ final class PanelInput {
         view.addTrackingArea(next)
         area = next
     }
-}
-
-func roundedMask(radius: CGFloat) -> NSImage {
-    let edge = radius * 2 + 1
-    let image = NSImage(size: NSSize(width: edge, height: edge), flipped: false) { rect in
-        NSColor.black.setFill()
-        NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
-        return true
-    }
-    image.capInsets = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-    image.resizingMode = .stretch
-    return image
 }
 
 // MARK: - 메뉴 막대 간단 모드
@@ -3379,15 +3556,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         preferences.apply = { [weak self] action in self?.applyPreference(action) }
         preferences.diagnostics = { [weak self] in self?.detailLines().joined(separator:"\n") ?? "" }
         if preferencesWindow == nil {
-            let win = NSWindow(contentRect:NSRect(x:0,y:0,width:904,height:700),
+            let win = NSWindow(contentRect:NSRect(x:0,y:0,width:740,height:540),
                                styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
             win.title = T("AI 사용량 설정")
             win.isReleasedWhenClosed = false
-            win.minSize = NSSize(width:855,height:630)
+            win.contentMinSize = NSSize(width:680,height:510)
             win.appearance = SettingsTheme.current.appearance
             win.contentView = NSHostingView(rootView: UsagePreferences(model:model,state:preferences))
             win.center()
-            win.setFrameAutosaveName("UsagePreferences")
+            win.setFrameAutosaveName("UsagePreferences2")  // 예전 큰 창의 크기를 이어 쓰지 않는다
             preferencesWindow = win
         }
         preferences.revision += 1
@@ -3441,6 +3618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case .models: toggleModelDisplay()
         case .setting(let key,let n):
             item.representedObject=key.rawValue;item.tag=n;chooseAppearance(item)
+        case .previewGlass(let on): previewGlass(on)
         case .size(let n): item.tag=n;chooseMenuBarSize(item)
         case .reset: resetPosition()
         case .alerts: toggleAlerts()
@@ -3479,9 +3657,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var applyingFrame = false
     private var appliedOrigin: NSPoint?
     private var anchorFromOldTop = false  // 예전 판이 기억한 위 모서리로 처음 띄웠으면, 값이 다 찬 높이로 한 번 다시 잰다
-    private var container: ContainerView!
     private let translucentRoot = TranslucentRoot()
-    private let background = NSView()
     private var hosting: NSHostingView<PetView>!
     private var updating = false
 
@@ -3515,29 +3691,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private func buildPanel() {
         hosting = NSHostingView(rootView: PetView(model: model))
         let size = hosting.fittingSize
-        container = ContainerView(frame: NSRect(origin: .zero, size: size))
-        container.material = .hudWindow
-        container.blendingMode = .behindWindow
-        container.state = .active
-        for input in [container.input, translucentRoot.input] {
-            input.content = hosting
-            input.onClick = { [weak self] point in self?.click(point) }
-            input.onHover = { [weak self] point in self?.hover(point) }
-            // 오른쪽 한 번이면 메뉴(두 번째 클릭을 기다려 조금 늦게), 두 번이면 메뉴 막대 간단 모드로 — Windows 판과 같다
-            input.onRightClick = { [weak self] event in
-                guard let self, let view = self.panel.contentView else { return }
-                let at = view.convert(event.locationInWindow, from: nil)
-                self.rightClick(single: { [weak self] in self?.showMenu(at: at) }, double: { [weak self] in self?.setDisplayMode(1) })
-            }
+        translucentRoot.frame = NSRect(origin: .zero, size: size)
+        let input = translucentRoot.input
+        input.content = hosting
+        input.onClick = { [weak self] point in self?.click(point) }
+        input.onHover = { [weak self] point in self?.hover(point) }
+        // 오른쪽 한 번이면 메뉴(두 번째 클릭을 기다려 조금 늦게), 두 번이면 메뉴 막대 간단 모드로 — Windows 판과 같다
+        input.onRightClick = { [weak self] event in
+            guard let self, let view = self.panel.contentView else { return }
+            let at = view.convert(event.locationInWindow, from: nil)
+            self.rightClick(single: { [weak self] in self?.showMenu(at: at) }, double: { [weak self] in self?.setDisplayMode(1) })
         }
-        background.wantsLayer = true
-        background.autoresizingMask = [.width, .height]
-        translucentRoot.addSubview(background)
-        hosting.autoresizingMask = [.width, .height]
 
         // Codex 펫처럼: 다른 창 위, 모든 데스크톱·전체 화면 앱 위에 뜨고, 눌러도 지금 쓰는 앱의 초점을 뺏지 않는다
         panel = NSPanel(contentRect: NSRect(origin: .zero, size: size),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = translucentRoot
         applyAppearance()
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -3554,26 +3723,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private func applyAppearance() {
         let look = model.appearance
-        let root: NSView = look.background == 0 ? container : translucentRoot
-        if panel.contentView !== root || hosting.superview !== root {
-            hosting.removeFromSuperview()
-            panel.contentView = root
-            hosting.frame = root.bounds
-            root.addSubview(hosting)
-        }
-        if look.background == 0 {
-            container.maskImage = roundedMask(radius: look.length(14))
-        } else {
-            background.frame = root.bounds
-            background.layer?.cornerRadius = look.length(14)
-            background.layer?.backgroundColor = NSColor(srgbRed: 0.09, green: 0.11, blue: 0.17, alpha: look.opacity).cgColor
-        }
+        GlassSurface.mount(hosting, in: translucentRoot, blur: look.blur, tint: look.tint, radius: look.length(14))
         if ProcessInfo.processInfo.environment["AIUSAGE_DEBUG_VIEWS"] == "1" {
             func dumpView(_ view: NSView, _ indent: String) {
                 fputs("\(indent)\(type(of: view))\n", stderr)
                 for child in view.subviews { dumpView(child, indent + "  ") }
             }
-            dumpView(root, "")
+            dumpView(translucentRoot, "")
         }
     }
 
@@ -4065,8 +4221,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 item.tag = value
                 submenu.addItem(item)
             }
-        } else {
-            for setting in PetSetting.allCases {
+        }
+        if Display.mode != 2 {  // 메뉴 막대에서 여는 창은 크기만 고정이고 투명도·블러는 떠 있는 창과 같이 따른다
+            for setting in Display.mode == 1 ? [PetSetting.background, .blur, .tint] : [.background, .blur, .tint, .window, .text] {
                 let choices = NSMenu()
                 for (label, value) in zip(setting.labels, setting.values) {
                     let item = menuItem(label, #selector(chooseAppearance(_:)))
@@ -4074,7 +4231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     item.tag = value
                     choices.addItem(item)
                 }
-                let current = zip(setting.labels, setting.values).first { $0.1 == model.appearance[setting] }?.0
+                let current = zip(setting.labels, setting.values).first { $0.1 == model.appearance[setting] }?.0 ?? (setting == .tint ? T("직접 고르기") : "\(model.appearance[setting])%")
                 submenu.addItem(groupItem(setting.title, current, choices))
             }
         }
@@ -4114,7 +4271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @objc private func chooseAppearance(_ item: NSMenuItem) {
         guard let key = item.representedObject as? String, let setting = PetSetting(rawValue: key),
-              setting.values.contains(item.tag), model.appearance[setting] != item.tag else { return }
+              setting.accepts(item.tag), model.appearance[setting] != item.tag else { return }
         model.appearance[setting] = item.tag
         UserDefaults.standard.set(item.tag, forKey: key)
         applyAppearance()
@@ -4187,12 +4344,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// 끌지 않고 눌렀다 뗐을 때: 머리줄이면 접고 펴고, 세션 줄이면 그 대화를 연다
     private func click(_ point: NSPoint, fromMenu: Bool = false) {
         switch hitTarget(at: point, in: fromMenu ? model.panelHits : model.hits) {
-        case .settings?, .settingsIcon?: showPreferences()
-        case .trends?: closeSessionPanel();openTrend()
+        case .settingsIcon?: showPreferences()
         case .refresh?: refreshAll()
-        case .more?:
-            if fromMenu {showGaugeMenu()} else {showMenu(at:NSPoint(x:point.x,y:panel.frame.height-point.y))}
-        case .quit?: quit()
         case .header(let pane)?: toggleFold(pane)
         case .session(let id)?: closeSessionPanel(); if let s = model.sessions.first(where: { $0.id == id }) { SessionOpener.open(s) }
         case nil: break
@@ -4248,6 +4401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var gauge: MenuBarGauge?
     private var sessionPanel: SessionPanel?
     private var sessionHosting: NSHostingView<SessionPanelView>?
+    private var glassPreviewEnd: DispatchWorkItem?
     private var panelMonitors: [Any] = []
     private var ignoreGaugeClick = false
 
@@ -4300,6 +4454,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func showSessionPanel() {
+        glassPreviewEnd?.cancel()
         let panel = sessionPanel ?? makeSessionPanel()
         model.hovered = nil
         placeSessionPanel(animated: true)
@@ -4316,6 +4471,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         } as Any)
     }
 
+    /// 설정 창에서 투명도·블러 슬라이더를 끄는 동안 메뉴 창을 열어 바로 보여 주고, 놓으면 잠시 뒤 닫는다(떠 있는 창은 늘 보이므로 그대로)
+    private func previewGlass(_ on: Bool) {
+        guard Display.mode != 0 else { return }
+        glassPreviewEnd?.cancel()
+        if on {
+            guard sessionPanel?.isVisible != true else { return }
+            let panel = sessionPanel ?? makeSessionPanel()
+            placeSessionPanel(animated: false)
+            panel.orderFrontRegardless()
+        } else {
+            let end = DispatchWorkItem { [weak self] in self?.closeSessionPanel() }
+            glassPreviewEnd = end
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: end)
+        }
+    }
+
     private func closeSessionPanel() {
         for monitor in panelMonitors { NSEvent.removeMonitor(monitor) }
         panelMonitors = []
@@ -4326,19 +4497,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private func makeSessionPanel() -> SessionPanel {
         let hosting = NSHostingView(rootView: SessionPanelView(model: model))
-        let root = ContainerView(frame: NSRect(origin: .zero, size: hosting.fittingSize))
-        root.material = .hudWindow
-        root.blendingMode = .behindWindow
-        root.state = .active
-        root.maskImage = roundedMask(radius: 12)
-        root.input.draggable = false
-        root.input.content = hosting
-        root.input.onClick = { [weak self] point in self?.click(point,fromMenu:true) }
-        root.input.onHover = { [weak self] point in self?.hover(point, hits: self?.model.panelHits) }
-        root.input.onRightClick = { [weak self] _ in self?.showGaugeMenu() }
-        hosting.autoresizingMask = [.width, .height]
-        hosting.frame = root.bounds
+        let frame = NSRect(origin: .zero, size: hosting.fittingSize)
+        let root = TranslucentRoot(frame: frame)
+        let input = root.input
+        hosting.frame = frame
         root.addSubview(hosting)
+        input.draggable = false
+        input.content = hosting
+        input.onClick = { [weak self] point in self?.click(point,fromMenu:true) }
+        input.onHover = { [weak self] point in self?.hover(point, hits: self?.model.panelHits) }
+        input.onRightClick = { [weak self] _ in self?.showGaugeMenu() }
         let made = SessionPanel(contentRect: root.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         made.contentView = root
         made.isOpaque = false
@@ -4358,6 +4526,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// 게이지 바로 아래, 오른쪽 끝을 게이지 오른쪽 끝에 맞춘다(화면 밖으로 나가지 않게). 처음 열 때는 조금 위에서 내려온다
     private func placeSessionPanel(animated: Bool) {
         guard let panel = sessionPanel, let hosting = sessionHosting else { return }
+        if let root = panel.contentView { GlassSurface.mount(hosting, in: root, blur: model.appearance.blur, tint: model.appearance.tint, radius: 14) }
         let size = hosting.fittingSize
         let anchor = gauge?.screenFrame ?? NSRect(x: (NSScreen.main?.visibleFrame.maxX ?? 400) - 20, y: NSScreen.main?.visibleFrame.maxY ?? 400, width: 1, height: 1)
         let visible = (NSScreen.screens.first { $0.frame.intersects(anchor) } ?? NSScreen.main)?.visibleFrame ?? .zero
@@ -5203,7 +5372,7 @@ private func fillSnapshotSample(_ model: UsageModel) {
     model.appearance.labelExtra = labelExtra(model)
     let content: AnyView = panel ? AnyView(SessionPanelView(model: model)) : AnyView(PetView(model: model))
     let view = content
-        .background(Color(red: 0.09, green: 0.11, blue: 0.17, opacity: panel ? 1 : model.appearance.opacity))
+        .background(Color(white: 0.3))
         .clipShape(RoundedRectangle(cornerRadius: panel ? 12 : model.appearance.length(14)))
         .environment(\.colorScheme, .dark)
     let renderer = ImageRenderer(content: view)
@@ -5220,6 +5389,39 @@ private func fillSnapshotSample(_ model: UsageModel) {
         fputs("저장 실패: \(error)\n", stderr)
         exit(1)
     }
+}
+
+/// --glass-preview <왼쪽>,<위>,<투명도 0~100>,<초>,<블러 0~100>[,<색 0xRRGGBB>]: 예시 값으로 메뉴 창을 실제 화면에 잠깐 띄운다(글래스는 그림 파일로 그릴 수 없다)
+@MainActor func showGlassPreview(_ spec: String) {
+    let n = spec.split(separator: ",").compactMap { Double($0) }
+    guard n.count == 5 || n.count == 6, (0...100).contains(Int(n[2])), (0...100).contains(Int(n[4])), let screen = NSScreen.screens.first else { fputs("--glass-preview x,y,transparency,seconds,blur\n", stderr); exit(2) }
+    let app = NSApplication.shared
+    app.setActivationPolicy(.accessory)
+    let model = UsageModel()
+    model.appearance = PetAppearance()
+    model.appearance.background = Int(n[2])
+    model.appearance.blur = Int(n[4])
+    if n.count == 6 { model.appearance.tint = Int(n[5]) }
+    model.foldSessions = false; model.foldClaude = false; model.foldCodex = false; model.foldGemini = false
+    fillSnapshotSample(model)
+    model.showModels = false
+    let hosting = NSHostingView(rootView: SessionPanelView(model: model))
+    let size = hosting.fittingSize
+    let root = TranslucentRoot(frame: NSRect(origin: .zero, size: size))
+    hosting.frame = root.bounds
+    let panel = NSPanel(contentRect: NSRect(x: n[0], y: screen.frame.maxY - n[1] - size.height, width: size.width, height: size.height),
+                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    panel.contentView = root
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = true
+    panel.level = .popUpMenu
+    panel.hidesOnDeactivate = false
+    panel.appearance = NSAppearance(named: .darkAqua)
+    panel.orderFrontRegardless()
+    GlassSurface.mount(hosting, in: root, blur: model.appearance.blur, tint: model.appearance.tint, radius: 14)
+    DispatchQueue.main.asyncAfter(deadline: .now() + n[3]) { exit(0) }
+    app.run()
 }
 
 @main
@@ -5295,9 +5497,9 @@ enum Main {
                 let parts = args.dropFirst(j + 1).first?.components(separatedBy: ",") ?? []
                 let settings = PetSetting.allCases
                 var look = PetAppearance()
-                guard parts.count == settings.count else { fputs("Invalid --appearance\n", stderr); exit(2) }
+                guard (3...settings.count).contains(parts.count) else { fputs("Invalid --appearance\n", stderr); exit(2) }
                 for (part, setting) in zip(parts, settings) {
-                    guard let n = Int(part), setting.values.contains(n) else { fputs("Invalid --appearance\n", stderr); exit(2) }
+                    guard let n = Int(part), setting.accepts(n) else { fputs("Invalid --appearance\n", stderr); exit(2) }
                     look[setting] = n
                 }
                 appearance = look
@@ -5305,6 +5507,10 @@ enum Main {
             let hovered = args.firstIndex(of: "--hover").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
             saveSnapshot(to: args[i + 1], sample: args.contains("--sample"), appearance: appearance, fold: args.contains("--fold"),
                          panel: args.contains("--panel"), hovered: hovered)
+            return
+        }
+        if let i = args.firstIndex(of: "--glass-preview"), args.indices.contains(i + 1) {
+            showGlassPreview(args[i + 1])
             return
         }
         if args.contains("--check-update") {
