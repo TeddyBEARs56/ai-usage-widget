@@ -2384,21 +2384,22 @@ enum Pane: String {
 }
 
 enum PetSetting: String, CaseIterable {
-    case background = "petTransparency", window = "petWindowPercent", text = "petTextPercent", blur = "petBlur", tint = "petGlassColor"
+    case background = "petTransparency", window = "petWindowPercent", text = "petTextPercent", blur = "petBlur", tint = "petGlassColor", gloss = "petGloss"
 
     var values: [Int] {
         switch self {
-        case .background: return [0, 30, 52, 74]
-        case .blur: return [0, 25, 50, 80]
+        case .background: return [0, 30, 60, 80]
+        case .blur: return [0, 15, 40, 80]
+        case .gloss: return [0, 25, 50, 100]
         case .tint: return GlassSurface.tints
         case .window: return [85, 100, 115, 130]
         case .text: return [90, 100, 115, 130]
         }
     }
-    /// 투명도·블러는 설정 창 슬라이더로 0~100 아무 값이나 고른다(values 는 메뉴에 나오는 값)
+    /// 투명도·블러·글래시 효과는 설정 창 슬라이더로 0~100 아무 값이나 고른다(values 는 메뉴에 나오는 값)
     func accepts(_ n: Int) -> Bool {
         switch self {
-        case .background, .blur: return (0...100).contains(n)
+        case .background, .blur, .gloss: return (0...100).contains(n)
         case .tint: return (-1...0xFFFFFF).contains(n)
         case .window, .text: return values.contains(n)
         }
@@ -2407,6 +2408,7 @@ enum PetSetting: String, CaseIterable {
         switch self {
         case .background: return T("배경 투명도")
         case .blur: return T("배경 블러")
+        case .gloss: return T("글래시 효과")
         case .tint: return T("유리 색")
         case .window: return T("창 크기")
         case .text: return T("글자 크기")
@@ -2415,7 +2417,7 @@ enum PetSetting: String, CaseIterable {
     var labels: [String] {
         switch self {
         case .background: return [T("없음"), T("조금"), T("중간"), T("많이")]
-        case .blur: return [T("없음"), T("약하게"), T("보통"), T("강하게")]
+        case .blur, .gloss: return [T("없음"), T("약하게"), T("보통"), T("강하게")]
         case .tint: return [T("색 없음"), T("파랑"), T("청록"), T("초록"), T("주황"), T("빨강"), T("분홍"), T("보라"), T("회색")]
         case .window, .text: return [T("작게"), T("보통"), T("크게"), T("아주 크게")]
         }
@@ -2424,17 +2426,20 @@ enum PetSetting: String, CaseIterable {
 
 struct PetAppearance {
     var barStyle = Design.bar
-    var background = 52
+    var background = 60
     var window = 100
     var text = 100
-    var blur = 25
+    var blur = 15
     var tint = -1
+    /// 50 이 Dock 과 같다
+    var gloss = 50
 
     subscript(setting: PetSetting) -> Int {
         get {
             switch setting {
             case .background: return background
             case .blur: return blur
+            case .gloss: return gloss
             case .tint: return tint
             case .window: return window
             case .text: return text
@@ -2444,6 +2449,7 @@ struct PetAppearance {
             switch setting {
             case .background: background = newValue
             case .blur: blur = newValue
+            case .gloss: gloss = newValue
             case .tint: tint = newValue
             case .window: window = newValue
             case .text: text = newValue
@@ -2604,7 +2610,7 @@ struct PetView: View {
         .padding(.horizontal, look.length(12))
         .padding(.vertical, look.length(10))
         .frame(width: look.width)
-        .modifier(GlassBackground(transparency: look.background, tint: look.tint, radius: inMenu ? 14 : look.length(14)))
+        .modifier(GlassBackground(transparency: look.background, tint: look.tint, gloss: look.gloss, radius: inMenu ? 14 : look.length(14)))
         // 글래스 위에서는 시스템 보조 글자색이 바탕에 묻혀 더 밝은 색을 쓴다
         .foregroundStyle(.primary, Color.white.opacity(0.84), Color.white.opacity(0.7))
         .coordinateSpace(name: "pet")
@@ -2991,32 +2997,67 @@ final class SpinnerView: NSView {
 
 // MARK: - 창
 
-/// 창 바탕 유리: 창 뒤 화면을 흐리고 채도를 올려 쨍하게 비춘다.
-/// 맥 기본 글래스(NSGlassEffectView)는 블러 세기를 고를 수 없고 색이 탁해, 그 바탕에 쓰이는 CABackdropLayer 를 직접 쓴다.
-/// 공개 API 가 아니라서 없으면 어두운 막만 남는다(글자는 그대로 보인다).
+/// 창 바탕 유리: Dock 이 쓰는 유리 효과(glassBackground)를 같은 값으로 쓴다. 흐림·가장자리 굴절·테두리 빛을 따로 고를 수 있다.
+/// 공개 API 가 아니라서 macOS 25 이하에서는 뒤 화면을 흐리기만 하고, 그것도 없으면 어두운 막만 남는다(글자는 그대로 보인다).
 final class GlassView: NSView {
     private let backdrop = (NSClassFromString("CABackdropLayer") as? CALayer.Type)?.init()
+    /// 유리의 모양(둥근 네모). 굴절과 테두리 빛은 이 모양의 가장자리를 따라간다
+    private let edge = (NSClassFromString("CASDFElementLayer") as? CALayer.Type)?.init()
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer?.masksToBounds = true
+        layer?.cornerCurve = .continuous
         autoresizingMask = [.width, .height]
         guard let backdrop else { return }
         backdrop.setValue(true, forKey: "windowServerAware")
         backdrop.setValue(1.0, forKey: "scale")
-        backdrop.frame = bounds
-        backdrop.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        layer?.addSublayer(backdrop)
+        fill(backdrop, in: layer)
+        guard GlassSurface.native, let edge, let shape = (NSClassFromString("CASDFLayer") as? CALayer.Type)?.init() else { return }
+        shape.name = "shape"
+        fill(shape, in: backdrop)
+        fill(edge, in: shape)
     }
     required init?(coder: NSCoder) { nil }
 
-    func set(blur: Int, tint: Int, radius: CGFloat) {
+    private func fill(_ layer: CALayer, in parent: CALayer?) {
+        layer.frame = bounds
+        layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        parent?.addSublayer(layer)
+    }
+
+    /// Dock 이 쓰는 값. 비워 두면 엉뚱한 굴절이 남아 쓰지 않는 것도 0 으로 적는다. 테두리 빛은 GlassBackground 가 그린다
+    private static let dock: [String: Any] = {
+        var values: [String: Any] = [
+            "inputSourceSublayerName": "shape", "inputInnerRefractionHeight": 20, "inputRefractionDistance0": -1,
+            "inputFaceOpacity": 1, "inputFaceColorMatrixWhite": 0.8, "inputFaceColorMatrixBlack": 0.05, "inputFaceColorMatrixSaturation": 1,
+            "inputFaceColorMatrixFillColor": CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.05),
+            "inputFaceColorMatrixMaxLuma": 1, "inputFaceColorMatrixMaxLumaSDR": 1, "inputMaxHeadroom": 9999, "inputClamp": 1,
+            "inputSDRHoldingToneWhite": 1, "inputSDRGradientDistance0": 1, "inputSDRGradientDistance1": 1,
+        ]
+        for n in 0...3 { values["inputBlurOpacity\(n)"] = 1; values["inputBlurDistance\(n)"] = 0 }
+        for name in ["OuterRefractionAmount", "OuterRefractionHeight", "RefractionDistance1", "RefractionOpacity", "BleedAmount", "BleedHeight",
+                     "BleedBlurRadius", "BleedOpacity", "ShadowAmount", "ShadowHeight", "ShadowOpacity", "ShadowBlurRadius", "ShadowRadius",
+                     "RingShadowStrokeWidth", "RingShadowOpacity", "KeyFillHighlightHeight", "KeyFillHighlightAmount", "BlurFillBlurRadius",
+                     "BlurFillLightenOpacity", "BlurFillDarkenOpacity", "BlurFillNormalOpacity", "SDRHoldingToneEnabled", "SDRShadowOpacity"] {
+            values["input" + name] = 0
+        }
+        return values
+    }()
+
+    func set(blur: Int, gloss: Int, radius: CGFloat) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         layer?.cornerRadius = radius
-        backdrop?.filters = [
-            Self.filter("gaussianBlur", ["inputRadius": GlassSurface.radius(blur), "inputNormalizeEdges": true]),
-            Self.filter("colorSaturate", ["inputAmount": tint < 0 ? GlassSurface.saturation : 1.3]),
-        ].compactMap { $0 }
+        edge?.cornerRadius = radius
+        edge?.cornerCurve = .continuous
+        let soft = GlassSurface.radius(blur), shine = Double(gloss) / 50
+        let glass = GlassSurface.native ? Self.filter("glassBackground", Self.dock.merging([
+            "inputBlurRadius": soft, "inputInnerRefractionAmount": -60 * shine,
+        ]) { $1 }) : nil
+        backdrop?.filters = [glass ?? Self.filter("gaussianBlur", ["inputRadius": soft, "inputNormalizeEdges": true])].compactMap { $0 }
     }
 
     private static func filter(_ type: String, _ values: [String: Any]) -> NSObject? {
@@ -3029,9 +3070,17 @@ final class GlassView: NSView {
 }
 
 enum GlassSurface {
-    /// 「배경 블러」 0~100% → 흐림 반지름. 약한 쪽을 곱게 고를 수 있게 천천히 커진다(25% 5 · 50% 14 · 100% 40)
+    /// 「배경 블러」 0~100% → 흐림 반지름. 약한 쪽을 곱게 고를 수 있게 천천히 커진다(15% 2 · 50% 14 · 100% 40). 실제 Dock 은 0% 에 가깝지만 글자가 겹쳐 보여 조금 흐린 15% 를 기본으로 쓴다
     static func radius(_ blur: Int) -> Double { 40 * pow(Double(blur) / 100, 1.5) }
-    static let saturation = 2.4
+    /// Dock 의 유리 효과를 쓸 수 있는지(macOS 26 부터). 판마다 항목이 다를 수 있어 굴절 값과 모양 층까지 있을 때만 쓴다
+    static let native: Bool = {
+        let list = NSSelectorFromString("filterTypes"), make = NSSelectorFromString("filterWithType:"), keys = NSSelectorFromString("inputKeys")
+        guard NSClassFromString("CASDFLayer") is CALayer.Type, NSClassFromString("CASDFElementLayer") is CALayer.Type,
+              let filters = NSClassFromString("CAFilter") as? NSObject.Type, filters.responds(to: list), filters.responds(to: make),
+              (filters.perform(list)?.takeUnretainedValue() as? [String])?.contains("glassBackground") == true,
+              let glass = filters.perform(make, with: "glassBackground")?.takeUnretainedValue() as? NSObject, glass.responds(to: keys) else { return false }
+        return (glass.perform(keys)?.takeUnretainedValue() as? [String])?.contains("inputInnerRefractionAmount") == true
+    }()
     /// 글자가 묻히지 않게 까는 어두운 막. 「배경 투명도」 0% 는 거의 비치지 않고 100% 는 막이 없다
     static func dim(_ transparency: Int) -> Double { 0.92 * (1 - Double(transparency) / 100) }
 
@@ -3054,7 +3103,7 @@ enum GlassSurface {
     }
 
     /// 내용 뒤에 유리를 깔고 블러를 맞춘다. 설정이 바뀌면 다시 부른다
-    static func mount(_ content: NSView, in root: NSView, blur: Int, tint: Int, radius: CGFloat) {
+    static func mount(_ content: NSView, in root: NSView, blur: Int, gloss: Int, radius: CGFloat) {
         let glass = root.subviews.lazy.compactMap { $0 as? GlassView }.first ?? GlassView(frame: root.bounds)
         if content.superview !== root {
             content.autoresizingMask = [.width, .height]
@@ -3062,7 +3111,7 @@ enum GlassSurface {
             root.addSubview(content)
         }
         if glass.superview == nil { root.addSubview(glass, positioned: .below, relativeTo: content) }
-        glass.set(blur: blur, tint: tint, radius: radius)
+        glass.set(blur: blur, gloss: gloss, radius: radius)
         root.window?.invalidateShadow()
     }
 }
@@ -3149,31 +3198,36 @@ struct GlassTintPicker: View {
     }
 }
 
-/// 어두운 막 + 위쪽의 빛 + 두꺼운 유리 가장자리처럼 번지는 테두리 빛
+/// 어두운 막 + Dock 처럼 위아래만 살짝 밝은 실선 테두리
 struct GlassBackground: ViewModifier {
     let transparency: Int
     let tint: Int
+    let gloss: Int
     let radius: CGFloat
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
         content
             .shadow(color: .black.opacity(0.55), radius: 1.5, y: 0.5)
-            .background {
-                ZStack {
-                    GlassFill(transparency: transparency, tint: tint).clipShape(shape)
-                    shape.fill(LinearGradient(stops: [.init(color: .white.opacity(0.26), location: 0), .init(color: .white.opacity(0.05), location: 0.16),
-                                                      .init(color: .clear, location: 0.5), .init(color: .white.opacity(0.09), location: 1)],
-                                              startPoint: UnitPoint(x: 0.2, y: 0), endPoint: UnitPoint(x: 0.6, y: 1)))
-                    shape.strokeBorder(Color.white.opacity(0.38), lineWidth: 5).blur(radius: 5).clipShape(shape)
-                }
-            }
+            .background { GlassFill(transparency: transparency, tint: tint).clipShape(shape) }
             .overlay {
-                shape.strokeBorder(LinearGradient(stops: [.init(color: .white.opacity(0.95), location: 0), .init(color: .white.opacity(0.25), location: 0.35),
-                                                          .init(color: .white.opacity(0.14), location: 0.65), .init(color: .white.opacity(0.75), location: 1)],
-                                                  startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1.2)
-                    .allowsHitTesting(false)
+                ZStack {
+                    // Dock 에서 잰 밝기: 맨 바깥이 가장 밝고 안쪽 1.5pt 에서 사라진다
+                    line(shape, 0.5, 0.17)
+                    line(shape, 1, 0.15)
+                    line(shape, 1.5, 0.07)
+                }
+                .allowsHitTesting(false)
             }
+    }
+
+    private func line(_ shape: RoundedRectangle, _ width: CGFloat, _ strength: Double) -> some View {
+        let light = strength * Double(gloss) / 50
+        return shape.strokeBorder(LinearGradient(
+            stops: [.init(color: .white.opacity(light), location: 0), .init(color: .white.opacity(light * 0.35), location: 0.08),
+                    .init(color: .white.opacity(light * 0.15), location: 0.5), .init(color: .white.opacity(light * 0.35), location: 0.92),
+                    .init(color: .white.opacity(light), location: 1)],
+            startPoint: .top, endPoint: .bottom), lineWidth: width)
     }
 }
 
@@ -3723,7 +3777,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private func applyAppearance() {
         let look = model.appearance
-        GlassSurface.mount(hosting, in: translucentRoot, blur: look.blur, tint: look.tint, radius: look.length(14))
+        GlassSurface.mount(hosting, in: translucentRoot, blur: look.blur, gloss: look.gloss, radius: look.length(14))
         if ProcessInfo.processInfo.environment["AIUSAGE_DEBUG_VIEWS"] == "1" {
             func dumpView(_ view: NSView, _ indent: String) {
                 fputs("\(indent)\(type(of: view))\n", stderr)
@@ -4223,7 +4277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
         }
         if Display.mode != 2 {  // 메뉴 막대에서 여는 창은 크기만 고정이고 투명도·블러는 떠 있는 창과 같이 따른다
-            for setting in Display.mode == 1 ? [PetSetting.background, .blur, .tint] : [.background, .blur, .tint, .window, .text] {
+            for setting in Display.mode == 1 ? [PetSetting.background, .blur, .gloss, .tint] : [.background, .blur, .gloss, .tint, .window, .text] {
                 let choices = NSMenu()
                 for (label, value) in zip(setting.labels, setting.values) {
                     let item = menuItem(label, #selector(chooseAppearance(_:)))
@@ -4526,7 +4580,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// 게이지 바로 아래, 오른쪽 끝을 게이지 오른쪽 끝에 맞춘다(화면 밖으로 나가지 않게). 처음 열 때는 조금 위에서 내려온다
     private func placeSessionPanel(animated: Bool) {
         guard let panel = sessionPanel, let hosting = sessionHosting else { return }
-        if let root = panel.contentView { GlassSurface.mount(hosting, in: root, blur: model.appearance.blur, tint: model.appearance.tint, radius: 14) }
+        if let root = panel.contentView { GlassSurface.mount(hosting, in: root, blur: model.appearance.blur, gloss: model.appearance.gloss, radius: 14) }
         let size = hosting.fittingSize
         let anchor = gauge?.screenFrame ?? NSRect(x: (NSScreen.main?.visibleFrame.maxX ?? 400) - 20, y: NSScreen.main?.visibleFrame.maxY ?? 400, width: 1, height: 1)
         let visible = (NSScreen.screens.first { $0.frame.intersects(anchor) } ?? NSScreen.main)?.visibleFrame ?? .zero
@@ -5391,17 +5445,18 @@ private func fillSnapshotSample(_ model: UsageModel) {
     }
 }
 
-/// --glass-preview <왼쪽>,<위>,<투명도 0~100>,<초>,<블러 0~100>[,<색 0xRRGGBB>]: 예시 값으로 메뉴 창을 실제 화면에 잠깐 띄운다(글래스는 그림 파일로 그릴 수 없다)
+/// --glass-preview <왼쪽>,<위>,<투명도 0~100>,<초>,<블러 0~100>[,<색 0xRRGGBB|-1>[,<글래시 0~100>]]: 예시 값으로 메뉴 창을 실제 화면에 잠깐 띄운다(글래스는 그림 파일로 그릴 수 없다)
 @MainActor func showGlassPreview(_ spec: String) {
     let n = spec.split(separator: ",").compactMap { Double($0) }
-    guard n.count == 5 || n.count == 6, (0...100).contains(Int(n[2])), (0...100).contains(Int(n[4])), let screen = NSScreen.screens.first else { fputs("--glass-preview x,y,transparency,seconds,blur\n", stderr); exit(2) }
+    guard (5...7).contains(n.count), (0...100).contains(Int(n[2])), (0...100).contains(Int(n[4])), let screen = NSScreen.screens.first else { fputs("--glass-preview x,y,transparency,seconds,blur\n", stderr); exit(2) }
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let model = UsageModel()
     model.appearance = PetAppearance()
     model.appearance.background = Int(n[2])
     model.appearance.blur = Int(n[4])
-    if n.count == 6 { model.appearance.tint = Int(n[5]) }
+    if n.count > 5 { model.appearance.tint = Int(n[5]) }
+    if n.count > 6 { model.appearance.gloss = Int(n[6]) }
     model.foldSessions = false; model.foldClaude = false; model.foldCodex = false; model.foldGemini = false
     fillSnapshotSample(model)
     model.showModels = false
@@ -5419,7 +5474,7 @@ private func fillSnapshotSample(_ model: UsageModel) {
     panel.hidesOnDeactivate = false
     panel.appearance = NSAppearance(named: .darkAqua)
     panel.orderFrontRegardless()
-    GlassSurface.mount(hosting, in: root, blur: model.appearance.blur, tint: model.appearance.tint, radius: 14)
+    GlassSurface.mount(hosting, in: root, blur: model.appearance.blur, gloss: model.appearance.gloss, radius: 14)
     DispatchQueue.main.asyncAfter(deadline: .now() + n[3]) { exit(0) }
     app.run()
 }

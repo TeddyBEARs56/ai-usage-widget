@@ -130,6 +130,7 @@
   "작업 표시줄 대신 떠 있는 창 — {0}": {"en": "Showing the floating window instead of the taskbar — {0}", "ja": "タスクバーの代わりにフローティングウィンドウを表示 — {0}", "zh-Hans": "改为显示悬浮窗口 — {0}"},
   "배경 투명도": {"en": "Background Transparency", "ja": "背景の透明度", "zh-Hans": "背景透明度"},
   "배경 블러": {"en": "Background Blur", "ja": "背景のぼかし", "zh-Hans": "背景模糊"},
+  "글래시 효과": {"en": "Glass Effect", "ja": "ガラス効果", "zh-Hans": "玻璃效果"},
   "창 배경": {"en": "Window Background", "ja": "ウインドウの背景", "zh-Hans": "窗口背景"},
   "변경 즉시 적용": {"en": "Applies immediately", "ja": "変更はすぐに反映", "zh-Hans": "更改立即生效"},
   "유리 색": {"en": "Glass Color", "ja": "ガラスの色", "zh-Hans": "玻璃颜色"},

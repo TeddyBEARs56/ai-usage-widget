@@ -872,6 +872,7 @@ struct UsagePreferences: View {
     Section(T("창 배경")) {
       percent(T("배경 투명도"), .background, look.background)
       percent(T("배경 블러"), .blur, look.blur)
+      percent(T("글래시 효과"), .gloss, look.gloss)
       LabeledContent(PetSetting.tint.title) {
         GlassTintPicker(tint: look.tint, names: PetSetting.tint.labels, custom: T("직접 고르기")) { color in
           send(.previewGlass(true))
@@ -893,6 +894,7 @@ struct UsagePreferences: View {
       send(.setting(.text, 100))
       send(.setting(.background, PetAppearance().background))
       send(.setting(.blur, PetAppearance().blur))
+      send(.setting(.gloss, PetAppearance().gloss))
       send(.setting(.tint, PetAppearance().tint))
       send(.size(100))
     }
