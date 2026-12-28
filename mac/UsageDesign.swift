@@ -232,7 +232,8 @@ struct MenuCell: View {
       .foregroundStyle(
         (item.value ?? 100) < 20 || style == 0 || style == 1 || style == 5 ? color : Color.primary
       )
-      .frame(width: (style == 5 ? 32 : 35) * scale, alignment: style == 5 ? .center : .trailing)
+      .fixedSize()  // 「100%」가 칸보다 넓으면 「10…」로 줄이지 말고 칸을 넓힌다
+      .frame(minWidth: (style == 5 ? 32 : 35) * scale, alignment: style == 5 ? .center : .trailing)
   }
   private var meter: some View {
     let h = 17 * scale

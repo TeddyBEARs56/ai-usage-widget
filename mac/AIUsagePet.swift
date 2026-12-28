@@ -4554,8 +4554,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         let frame = NSRect(origin: .zero, size: hosting.fittingSize)
         let root = TranslucentRoot(frame: frame)
         let input = root.input
-        hosting.frame = frame
-        root.addSubview(hosting)
+        GlassSurface.mount(hosting, in: root, blur: model.appearance.blur, gloss: model.appearance.gloss, radius: 14)  // 직접 붙이면 창이 커져도 내용은 처음 크기에 머문다
         input.draggable = false
         input.content = hosting
         input.onClick = { [weak self] point in self?.click(point,fromMenu:true) }
