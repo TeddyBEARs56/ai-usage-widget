@@ -50,6 +50,7 @@
 
   "앱 안에 claude-settings.js 가 없습니다": { "en": "claude-settings.js is missing from the app", "ja": "アプリ内に claude-settings.js がありません", "zh-Hans": "应用中缺少 claude-settings.js" },
   "osascript 를 실행하지 못했습니다": { "en": "Couldn't run osascript", "ja": "osascript を実行できませんでした", "zh-Hans": "无法运行 osascript" },
+  "settings.json 을 읽지 못했습니다(UTF-8 이 아니거나 권한 없음)": { "en": "Couldn't read settings.json (not UTF-8, or no permission)", "ja": "settings.json を読み取れませんでした(UTF-8 ではないか、権限がありません)", "zh-Hans": "无法读取 settings.json(不是 UTF-8 或没有权限)" },
   "settings.json 이 올바른 JSON 이 아닙니다": { "en": "settings.json is not valid JSON", "ja": "settings.json が正しい JSON ではありません", "zh-Hans": "settings.json 不是有效的 JSON" },
   "settings.json 이 JSON 객체가 아닙니다": { "en": "settings.json is not a JSON object", "ja": "settings.json が JSON オブジェクトではありません", "zh-Hans": "settings.json 不是 JSON 对象" },
 

@@ -21,6 +21,15 @@ static class Updater
 
     public sealed record Release(string Version, Uri Url, string? Sha256);
 
+    /// 올라온 판 목록을 못 받았다. Retry 만큼 뒤에 다시 확인한다(6시간을 기다리지 않는다)
+    public sealed class ListException(string message, TimeSpan retry) : IOException(message)
+    {
+        public TimeSpan Retry => retry;
+    }
+
+    /// 받는 동안 이만큼 한 바이트도 오지 않으면 끊는다
+    static readonly TimeSpan Stall = TimeSpan.FromSeconds(60);
+
     /// 시험할 때는 AIUSAGE_UPDATE_DELAY 로 첫 확인까지 초를, AIUSAGE_UPDATE_FEED 로 Releases 목록 주소를 바꾼다
     public static TimeSpan FirstDelay => TimeSpan.FromSeconds(
         int.TryParse(Environment.GetEnvironmentVariable("AIUSAGE_UPDATE_DELAY"), out var seconds) ? seconds : 60);
@@ -55,13 +64,66 @@ static class Updater
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, FeedUrl);
         request.Headers.Accept.ParseAdd("application/vnd.github+json");
-        using var response = await Http.SendAsync(request, token);
+        using var response = await SendAsync(request, token);
         if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException(T("GitHub 응답 {0}", (int)response.StatusCode)
-                                           + (response.StatusCode == HttpStatusCode.NotFound ? T("(저장소가 비공개거나 없음)") : ""));
+            throw new ListException(T("GitHub 응답 {0}", (int)response.StatusCode)
+                                    + (response.StatusCode == HttpStatusCode.NotFound ? T("(저장소가 비공개거나 없음)") : ""),
+                                    RetryDelay((int)response.StatusCode, name => response.Headers.TryGetValues(name, out var values) ? values.FirstOrDefault() : null,
+                                               DateTimeOffset.UtcNow, Spread()));
         await using var stream = await response.Content.ReadAsStreamAsync(token);
-        using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: token);
-        return Pick(doc.RootElement);
+        try
+        {
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: token);
+            return Pick(doc.RootElement);
+        }
+        catch (Exception e) when (e is JsonException or InvalidDataException)
+        {
+            throw new ListException(T("Releases 목록을 읽지 못함"), RetryDelay(null, _ => null, DateTimeOffset.UtcNow, Spread()));
+        }
+    }
+
+    static async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+    {
+        try { return await Http.SendAsync(request, token); }
+        catch (Exception e) when (e is HttpRequestException || (e is TaskCanceledException && !token.IsCancellationRequested))
+        {
+            throw new ListException(e.Message, RetryDelay(null, _ => null, DateTimeOffset.UtcNow, Spread()));
+        }
+    }
+
+    static TimeSpan Spread() => TimeSpan.FromSeconds(Random.Shared.Next(5, 121));
+
+    /// 목록을 못 받았을 때 다시 확인할 때까지: GitHub 이 한도(주소마다 시간당 60번)로 거절했으면 한도가 풀리는 때, 그 밖에는 30분.
+    /// 같은 인터넷을 쓰는 컴퓨터들이 한꺼번에 몰리지 않게 조금씩 흩는다(spread). 맥 판과 같다.
+    internal static TimeSpan RetryDelay(int? status, Func<string, string?> header, DateTimeOffset now, TimeSpan spread)
+    {
+        static double? Seconds(string? text) =>
+            double.TryParse(text, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value) ? value : null;
+        double wait = 1800;
+        if (status is 403 or 429)
+        {
+            if (Seconds(header("Retry-After")) is { } seconds) wait = seconds;
+            else if (header("X-RateLimit-Remaining") == "0" && Seconds(header("X-RateLimit-Reset")) is { } reset)
+                wait = reset - now.ToUnixTimeMilliseconds() / 1000.0;
+        }
+        return TimeSpan.FromSeconds(Math.Min(Math.Max(wait, 0) + spread.TotalSeconds, Interval.TotalSeconds));
+    }
+
+    /// 끊기지 않고 멈춘 연결에서 끝없이 기다리지 않게 옮긴다(HttpClient.Timeout 은 응답 머리글을 받을 때까지만 잰다)
+    internal static async Task CopyAsync(Stream from, Stream to, TimeSpan stall, CancellationToken token = default)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var buffer = new byte[81920];
+        while (true)
+        {
+            limit.CancelAfter(stall);
+            int count;
+            try { count = await from.ReadAsync(buffer, limit.Token); }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw new IOException(T("응답 없음")); }
+            limit.CancelAfter(Timeout.InfiniteTimeSpan);  // 디스크에 쓰는 시간은 세지 않는다
+            if (count == 0) return;
+            await to.WriteAsync(buffer.AsMemory(0, count), token);
+        }
     }
 
     internal static Release? Pick(JsonElement list)
@@ -102,8 +164,9 @@ static class Updater
             request.Headers.Accept.ParseAdd("application/octet-stream");
             using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
             if (!response.IsSuccessStatusCode) throw new HttpRequestException(T("내려받기 응답 {0}", (int)response.StatusCode));
+            await using var body = await response.Content.ReadAsStreamAsync(token);
             await using var file = File.Create(partial);
-            await response.Content.CopyToAsync(file, token);
+            await CopyAsync(body, file, Stall, token);
         }
         if (release.Sha256 is { } expected)
         {

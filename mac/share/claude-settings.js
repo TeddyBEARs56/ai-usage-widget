@@ -18,6 +18,9 @@ function write(path, text, atomic) {
   }
 }
 
+// 명령 안에서 앱 실행 파일을 적은 낱말(따옴표·`\ ` 가 섞여도 통째로). 앱의 ClaudeCodeLink.appPath 와 같은 규칙
+const appToken = /(?:"[^"\n]*"|'[^'\n]*'|\\.|[^\s"'\\|;&<>()])+(?=[ \t]+--statusline)/;
+
 const isOurs = c => typeof c === 'string' && (c.includes('AIUsagePet') || c.includes('ai-usage-statusline.sh'));
 
 function wrapperScript(bin, original) {
@@ -37,6 +40,9 @@ function wrapperScript(bin, original) {
 function run(argv) {
   const [mode, settingsPath, bin, wrapperPath, savedPath, backupPath] = argv;
   const text = read(settingsPath);
+  if (text === null && $.NSFileManager.defaultManager.fileExistsAtPath(settingsPath)) {
+    return 'error:settings.json 을 읽지 못했습니다(UTF-8 이 아니거나 권한 없음)';  // 새 파일로 여기고 덮어쓰면 다른 설정이 사라진다
+  }
   let root = {};
   if (text !== null && text.trim() !== '') {
     try { root = JSON.parse(text); } catch (e) { return 'error:settings.json 이 올바른 JSON 이 아닙니다'; }
@@ -65,8 +71,11 @@ function run(argv) {
         write(wrapperPath, wrapperScript(bin, original), true);
         return 'repaired';
       }
-      if (same(command, want)) return 'already';
-      root.statusLine = Object.assign({}, current, { type: 'command', command: want });
+      // 다른 명령과 이어 쓴 것이면 앱 경로만 바꾸고 나머지는 그대로 둔다
+      const word = command.match(appToken);
+      const fixed = word && word[0].includes('AIUsagePet') ? command.replace(appToken, () => `"${bin}"`) : want;
+      if (same(command, fixed)) return 'already';
+      root.statusLine = Object.assign({}, current, { type: 'command', command: fixed });
       save();
       return 'repaired';
     }

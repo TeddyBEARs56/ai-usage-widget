@@ -420,10 +420,11 @@ sealed partial class MainForm
                     else app.SetShown(p == Pane.Claude ? !shown : app.showClaude, p == Pane.Codex ? !shown : app.showCodex, p == Pane.Gemini ? !shown : app.showGemini);
                 });
                 Btn(folded ? T("펼치기") : T("접기"), 300, y, 130, () => app.ToggleFold(p.ToString().ToLowerInvariant())).Enabled = shown;
-                void Move(int to)
+                void Move(int step)
                 {
                     var list = app.order.ToList();
-                    list.RemoveAt(index);
+                    int to = Math.Clamp(list.IndexOf(p) + step, 0, list.Count - 1);  // 이 창을 그린 뒤 순서가 바뀌었을 수 있어 지금 자리에서 센다
+                    list.Remove(p);
                     list.Insert(to, p);
                     app.ChooseOrder(list.ToArray());
                 }
@@ -439,8 +440,8 @@ sealed partial class MainForm
                         Change(() => app.ChooseOrder(list.ToArray()));
                     }
                 };
-                Btn("↑", 448, y, 82, () => Move(index - 1)).Enabled = i > 0;
-                Btn("↓", 544, y, 82, () => Move(index + 1)).Enabled = i < app.order.Length - 1;
+                Btn("↑", 448, y, 82, () => Move(-1)).Enabled = i > 0;
+                Btn("↓", 544, y, 82, () => Move(1)).Enabled = i < app.order.Length - 1;
                 y += 48;
             }
             Row(T("기본 순서"), () => app.ChooseOrder(Settings.StandardOrder.ToArray()));

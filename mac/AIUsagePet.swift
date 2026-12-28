@@ -883,11 +883,11 @@ enum ClaudeCodeLink {
             guard fm.isExecutableFile(atPath: wrapperPath),
                   let script = try? String(contentsOfFile: wrapperPath, encoding: .utf8),
                   let bin = appPath(in: script) else { return .broken }
-            return fm.isExecutableFile(atPath: bin) ? .connected : .broken
+            return appExists(bin) ? .connected : .broken
         }
         if command.contains("AIUsagePet") {
             guard let bin = appPath(in: command) else { return .broken }
-            return fm.isExecutableFile(atPath: bin) ? .connected : .broken
+            return appExists(bin) ? .connected : .broken
         }
         // 직접 만든 상태 표시줄 스크립트가 같은 곳(~/.cache/ai-usage)에 남기면 연결된 것으로 본다
         if let script = scriptPath(command), let text = try? String(contentsOfFile: script, encoding: .utf8),
@@ -897,10 +897,20 @@ enum ClaudeCodeLink {
         return .notConnected
     }
 
-    /// `"…/AIUsagePet" --statusline` 의 따옴표 안 경로
+    /// `"…/AIUsagePet" --statusline` 의 경로. 직접 다른 명령과 이어 쓴 것도 알아보게 셸이 한 낱말로 보는 부분(따옴표·`\ ` 섞임)을 통째로 읽는다
+    /// (claude-settings.js 의 appToken 과 같은 규칙)
     static func appPath(in text: String) -> String? {
-        guard let range = text.range(of: #""[^"\n]+"[ \t]+--statusline"#, options: .regularExpression) else { return nil }
-        return text[range].split(separator: "\"").first.map(String.init)
+        let token = #"("[^"\n]*"|'[^'\n]*'|\\.|[^\s"'\\|;&<>()])+(?=[ \t]+--statusline)"#
+        guard let range = text.range(of: token, options: .regularExpression), text[range].contains("AIUsagePet") else { return nil }
+        var path = text[range].replacingOccurrences(of: #""([^"\n]*)"|'([^'\n]*)'|\\(.)"#, with: "$1$2$3", options: .regularExpression)
+        if path.hasPrefix("~/") { path = homeDir + path.dropFirst(1) }
+        if path.hasPrefix("$HOME/") { path = homeDir + path.dropFirst(5) }
+        return path
+    }
+
+    /// 그 경로에 앱이 있는지. `/` 로 시작하지 않으면(PATH 나 다른 변수로 적음) 확인할 수 없으니 있는 것으로 보고 고치지 않는다
+    private static func appExists(_ path: String) -> Bool {
+        !path.hasPrefix("/") || FileManager.default.isExecutableFile(atPath: path)
     }
 
     /// `~/.claude/statusline.sh`, `bash ~/x.sh` 같은 명령에서 스크립트 파일
@@ -992,19 +1002,20 @@ final class CodexReader {
         guard key != lastLogKey else { return switched }
         lastLogKey = key
         logAccounts = logAccounts.filter { path, _ in files.contains { $0.path == path } }
+        // 파일은 한도 말고 다른 줄로도 바뀐다: 여러 대화를 같이 쓰면 가장 나중에 바뀐 파일이 아니라 가장 나중에 찍힌 한도를 쓴다
+        var latest: ProviderSnapshot?
         for file in files.prefix(10) {
+            if let at = latest?.observedAt, file.mtime <= at { break }  // 이 뒤 파일들에는 더 나중 값이 있을 수 없다
             if logAccounts[file.path] == nil { logAccounts[file.path] = .some(Self.creatorAccount(inLog: file.path)) }
             if let owner = logAccounts[file.path] ?? nil {
                 if owner != me { continue }  // 다른 계정으로 쓴 기록(로그아웃·API 키면 어느 계정 것도 아니다)
             } else if file.mtime < since {
                 continue  // 계정이 안 적힌 기록은 계정을 바꾼 뒤 것만
             }
-            if let snap = Self.lastLimits(inLog: file.path, mtime: file.mtime, owner: logAccounts[file.path] ?? nil) {
-                fromLog = snap
-                return switched
-            }
+            if let snap = Self.lastLimits(inLog: file.path, mtime: file.mtime, owner: logAccounts[file.path] ?? nil),
+               (snap.observedAt ?? .distantPast) > (latest?.observedAt ?? .distantPast) { latest = snap }
         }
-        fromLog = nil
+        fromLog = latest
         return switched
     }
 
@@ -3396,8 +3407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var readOnlyRows: [UsageEvent] = []
     private var scanning = false
     private var activeUser: UsageAccount?
-    private var permission: Bool?
-    private var requestedPermission = false
+    private var permissionAskedAt: Date?
     private var sending = false
     private var enabled: Bool { UserDefaults.standard.object(forKey: "limitAlerts") as? Bool ?? true }
     private var modelAlerts: Bool { UserDefaults.standard.object(forKey: Shown.modelAlertsKey) as? Bool ?? false }
@@ -3499,31 +3509,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         sendNextAlert()
     }
 
+    private func nextAlert(skipped: Bool) -> (notice: AlertNotice, state: AlertFile)? {
+        let n = millis(Date()), keys = UsageAccount(now: n).keys.filter { Pane(rawValue: $0.key).map(model.shows) ?? false }
+        return alerts.nextLive(claude: model.claude, codex: codex, gemini: model.gemini, keys: keys, now: n, enabled: enabled,
+                               models: modelAlerts, skipped: skipped)
+    }
+
     private func sendNextAlert() {
         guard historyWriter, !sending, enabled, Bundle.main.bundleURL.pathExtension == "app",
-              !(Bundle.main.bundleIdentifier ?? "").isEmpty else { return }
-        let n = millis(Date()), keys = UsageAccount(now: n).keys.filter { Pane(rawValue: $0.key).map(model.shows) ?? false }
-        guard let c = alerts.nextLive(claude: model.claude, codex: codex, gemini: model.gemini, keys: keys, now: n, enabled: enabled,
-                                      models: modelAlerts, skipped: permission == false) else { return }
+              !(Bundle.main.bundleIdentifier ?? "").isEmpty, nextAlert(skipped: false) != nil else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        if permission == nil {
-            guard !requestedPermission else { return }
-            requestedPermission = true
-            sending = true
-            center.requestAuthorization(options: [.alert, .sound]) { granted, error in
-                DispatchQueue.main.async {
-                    self.sending = false
-                    guard error == nil else { return }
-                    self.permission = granted
-                    self.sendNextAlert()
-                }
+        sending = true
+        // 알림 허용은 시스템 설정에서 언제든 바뀌므로 기억해 두지 않고 보낼 때마다 본다
+        center.getNotificationSettings { settings in
+            let status = settings.authorizationStatus
+            DispatchQueue.main.async {
+                self.sending = false
+                if status == .notDetermined { self.askPermission(center) }
+                else { self.deliverAlert(center, allowed: status != .denied) }
             }
-            return
         }
+    }
+
+    private func askPermission(_ center: UNUserNotificationCenter) {
+        // 묻지 못하고 오류가 났으면 5분 뒤에 다시 묻는다
+        if let asked = permissionAskedAt, Date().timeIntervalSince(asked) < 300 { return }
+        permissionAskedAt = Date()
+        sending = true
+        center.requestAuthorization(options: [.alert, .sound]) { _, error in
+            DispatchQueue.main.async {
+                self.sending = false
+                if error == nil { self.sendNextAlert() }
+            }
+        }
+    }
+
+    private func deliverAlert(_ center: UNUserNotificationCenter, allowed: Bool) {
+        guard enabled, let c = nextAlert(skipped: !allowed) else { return }
         let previous = alerts.state
         guard alerts.save(c.state) else { return }
-        if permission == false { sendNextAlert(); return }
+        if !allowed { sendNextAlert(); return }
         let content = UNMutableNotificationContent()
         content.title = c.notice.title; content.body = c.notice.body ?? ""; content.sound = .default
         sending = true
@@ -3714,6 +3740,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private let translucentRoot = TranslucentRoot()
     private var hosting: NSHostingView<PetView>!
     private var updating = false
+    private var updateRetry: DispatchWorkItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         Updater.afterLaunch()
@@ -4148,7 +4175,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                     NSApp.terminate(nil)
                 case .upToDate(let latest):
                     if manual { inform(T("최신 버전입니다"), T("지금 {0}", Updater.current) + (latest.map { " " + T("· 올라온 최신 {0}", $0) } ?? "")) }
-                case .failed(let message):
+                case .failed(let message, let retry):
+                    updateRetry?.cancel()
+                    if let retry {
+                        let again = DispatchWorkItem { [weak self] in self?.checkForUpdate(manual: false) }
+                        updateRetry = again
+                        DispatchQueue.main.asyncAfter(wallDeadline: .now() + retry, execute: again)
+                    }
                     if manual { inform(T("업데이트하지 못했습니다"), message) }
                 }
             }
@@ -4963,12 +4996,28 @@ enum Updater {
     enum Outcome {
         case upToDate(latest: String?)
         case installed(version: String, old: URL)
-        case failed(String)
+        /// retry: 6시간을 기다리지 않고 다시 확인할 때까지의 초(올라온 판 목록을 못 받았을 때만)
+        case failed(String, retry: TimeInterval?)
     }
 
     struct Failure: Error {
         let message: String
-        init(_ message: String) { self.message = message }
+        var retry: TimeInterval?
+        init(_ message: String, retry: TimeInterval? = nil) { self.message = message; self.retry = retry }
+    }
+
+    /// 목록을 못 받았을 때 다시 확인할 때까지의 초: GitHub 이 한도(주소마다 시간당 60번)로 거절했으면 한도가 풀리는 때, 그 밖에는 30분.
+    /// 같은 인터넷을 쓰는 컴퓨터들이 한꺼번에 몰리지 않게 조금씩 흩는다. Windows 판과 같다.
+    static func retryDelay(status: Int?, header: (String) -> String?, now: Date = Date(),
+                           spread: TimeInterval = .random(in: 5...120)) -> TimeInterval {
+        var wait: TimeInterval = 1800
+        if status == 403 || status == 429 {
+            if let seconds = header("Retry-After").flatMap(Double.init) { wait = seconds }
+            else if header("X-RateLimit-Remaining") == "0", let reset = header("X-RateLimit-Reset").flatMap(Double.init) {
+                wait = reset - now.timeIntervalSince1970
+            }
+        }
+        return min(max(wait, 0) + spread, interval)
     }
 
     static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
@@ -5008,9 +5057,10 @@ enum Updater {
         let done = DispatchSemaphore(value: 0)
         URLSession.shared.dataTask(with: request(url, accept: "application/vnd.github+json", timeout: 30)) { data, response, error in
             if let error {
-                result = .failure(error)
+                result = .failure(Failure(error.localizedDescription, retry: retryDelay(status: nil, header: { _ in nil })))
             } else if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-                result = .failure(Failure(T("GitHub 응답 {0}", http.statusCode) + (http.statusCode == 404 ? T("(저장소가 비공개거나 없음)") : "")))
+                result = .failure(Failure(T("GitHub 응답 {0}", http.statusCode) + (http.statusCode == 404 ? T("(저장소가 비공개거나 없음)") : ""),
+                                          retry: retryDelay(status: http.statusCode, header: { http.value(forHTTPHeaderField: $0) })))
             } else {
                 result = .success(data ?? Data())
             }
@@ -5041,8 +5091,9 @@ enum Updater {
 
     /// 올라온 맥 판 가운데 가장 높은 것(초안·미리 보기 판은 뺀다)
     static func latest() throws -> Release? {
-        guard let list = try JSONSerialization.jsonObject(with: fetch(feed)) as? [[String: Any]] else {
-            throw Failure(T("Releases 목록을 읽지 못함"))
+        let data = try fetch(feed)
+        guard let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else {
+            throw Failure(T("Releases 목록을 읽지 못함"), retry: retryDelay(status: nil, header: { _ in nil }))
         }
         var best: Release?
         for item in list {
@@ -5102,11 +5153,11 @@ enum Updater {
             log("\(release.version) 으로 바꿈")
             return .installed(version: release.version, old: old)
         } catch let failure as Failure {
-            log("실패: \(failure.message)")
-            return .failed(failure.message)
+            log("실패: \(failure.message)" + (failure.retry.map { " — \(Int(($0 / 60).rounded(.up)))분 뒤 다시 확인" } ?? ""))
+            return .failed(failure.message, retry: failure.retry)
         } catch {
             log("실패: \(error.localizedDescription)")
-            return .failed(error.localizedDescription)
+            return .failed(error.localizedDescription, retry: nil)
         }
     }
 
@@ -5333,7 +5384,7 @@ func updateOnce() {
     switch Updater.run() {
     case .upToDate(let latest):
         print(T("최신 버전입니다(지금 {0}, 올라온 최신 {1})", Updater.current, latest ?? T("없음")))
-    case .failed(let message):
+    case .failed(let message, _):
         print(T("업데이트하지 못했습니다: {0}", message))
     case .installed(let version, let old):
         let app = Bundle.main.bundleURL
@@ -6090,6 +6141,8 @@ private struct AlertFile: Codable, Equatable {
 }
 private final class LimitAlerts {
     private static let resetNoticeGraceMs: Int64 = 60 * 60_000
+    /// 부족했던 한도가 같은 창에서 이만큼 넘게 남으면 예정보다 일찍 초기화된 것으로 본다(출처마다 다른 몇 %p 차이로는 넘지 않는 값)
+    private static let earlyResetLeft = 80
     static let url = usageDirectory.appendingPathComponent("alerts.json")
     var state = AlertFile()
     private var cancellations = Set<String>()
@@ -6235,6 +6288,18 @@ private final class LimitAlerts {
                 let measured = currentRows.filter { $0.resetMs != nil }.map(\.used).max() ?? e.used
                 let used = p == "claude" && newReset != nil ? max(e.used, measured) : e.used
                 let left = 100-Int(floor(used))
+                if !current.low.isEmpty && left >= Self.earlyResetLeft {
+                    // 초기화 시각은 그대로인데 사용량만 되돌아갔다: 다시 부족해지면 또 알린다
+                    let waiting = current.pending, timely = now - (w?.atMs ?? now) <= Self.resetNoticeGraceMs
+                    current.low = ""; current.lowAtMs = nil; current.pending = false
+                    if waiting { current.reset = timely && !skipped ? "sent" : "skipped" }
+                    next.windows[k] = current
+                    if waiting && timely {
+                        return (AlertNotice(kind: "reset", provider: p, account: account, minutes: m,
+                                            title: T("{0} {1} 한도가 초기화됐습니다", title, label),
+                                            body: left == 100 ? T("다시 100% 남았습니다.") : T("{0}% 남음", left), model: scope.model), next)
+                    }
+                }
                 if left <= 10 && current.low.isEmpty {
                     current.lowAtMs = e.atMs
                     current.low = skipped ? "skipped" : "sent"; current.pending = !skipped

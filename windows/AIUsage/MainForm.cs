@@ -401,7 +401,9 @@ sealed partial class MainForm : Form
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException or IOException or UnauthorizedAccessException
                                       or InvalidDataException or System.Text.Json.JsonException or Win32Exception)
         {
-            Updater.Log($"실패: {e.Message}");
+            var wait = (e as Updater.ListException)?.Retry;
+            Updater.Log($"실패: {e.Message}" + (wait is { } w ? $" — {Math.Ceiling(w.TotalMinutes)}분 뒤 다시 확인" : ""));
+            if (wait is { } retry && !IsDisposed) updateTimer.Interval = (int)retry.TotalMilliseconds;  // 다음 확인 뒤에는 다시 6시간마다
             if (manual && !IsDisposed)
                 MessageBox.Show(T("업데이트하지 못했습니다") + "\n\n" + e.Message, T("AI 사용량"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
@@ -1417,6 +1419,7 @@ sealed partial class MainForm : Form
                 var next = order.ToArray();
                 (next[index - 1], next[index]) = (next[index], next[index - 1]);
                 ChooseOrder(next);
+                preferences?.Rebuild();  // 열어 둔 설정 창의 순서도 맞춘다
             }) { Enabled = index > 0 });
         }
         return root;

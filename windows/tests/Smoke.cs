@@ -63,6 +63,25 @@ sealed partial class MainForm
             form.Close();
             Application.DoEvents();
         }
+        // 설정 창을 열어 둔 채 다른 곳에서 순서를 바꾼 뒤 설정 창에서 옮겨도 칸이 사라지거나 겹치지 않는다
+        app.ChooseOrder(Settings.StandardOrder.ToArray());
+        app.OpenSettings();
+        var ui=app.preferences!;
+        ui.Controls[0].Controls.OfType<Button>().Where(b=>b.Text.StartsWith("  ")).ElementAt(3).PerformClick();
+        Application.DoEvents();
+        Button Up(int row) => ui.Controls[1].Controls.OfType<Button>().Where(b=>b.Text=="↑").ElementAt(row);
+        var stale=Up(3);
+        app.ChooseOrder([Pane.Gemini,Pane.Sessions,Pane.Claude,Pane.Codex]);
+        stale.PerformClick();
+        Application.DoEvents();
+        Check(app.order.SequenceEqual([Pane.Gemini,Pane.Sessions,Pane.Claude,Pane.Codex]));
+        using(var menu=app.OrderMenu()) menu.DropDownItems[4].PerformClick();
+        Up(3).PerformClick();
+        Application.DoEvents();
+        Check(app.order.SequenceEqual([Pane.Gemini,Pane.Sessions,Pane.Claude,Pane.Codex]));  // Codex 가 위로 갔다가(메뉴) Claude 가 다시 위로(설정 창)
+        app.ChooseOrder(Settings.StandardOrder.ToArray());
+        ui.Close();
+        Application.DoEvents();
         app.ChooseAppearance(Settings.DisplayMode,2);
         Check(!app.Visible && app.notification.Visible && Settings.Read(Settings.DisplayMode)==2);
         app.OpenSettings();

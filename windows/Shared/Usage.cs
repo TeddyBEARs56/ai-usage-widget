@@ -1163,8 +1163,11 @@ public sealed class CodexReader
         if (key == lastLogKey) return switched;
         lastLogKey = key;
         foreach (var gone in logAccounts.Keys.Where(k => files.All(f => f.Path != k)).ToList()) logAccounts.Remove(gone);
+        // 파일은 한도 말고 다른 줄로도 바뀐다: 여러 대화를 같이 쓰면 가장 나중에 바뀐 파일이 아니라 가장 나중에 찍힌 한도를 쓴다(맥 판과 같다)
+        ProviderSnapshot? latest = null;
         foreach (var file in files.Take(10))
         {
+            if (latest?.ObservedAt is { } seen && new DateTimeOffset(file.Mtime, TimeSpan.Zero) <= seen) break;  // 이 뒤 파일들에는 더 나중 값이 있을 수 없다
             if (!logAccounts.TryGetValue(file.Path, out var owner)) logAccounts[file.Path] = owner = CreatorAccount(file.Path);
             if (owner is not null)
             {
@@ -1174,13 +1177,10 @@ public sealed class CodexReader
             {
                 continue;  // 계정이 안 적힌 기록은 계정을 바꾼 뒤 것만
             }
-            if (LastLimits(file.Path, file.Mtime, owner) is { } snap)
-            {
-                FromLog = snap;
-                return switched;
-            }
+            if (LastLimits(file.Path, file.Mtime, owner) is { } snap
+                && (snap.ObservedAt ?? DateTimeOffset.MinValue) > (latest?.ObservedAt ?? DateTimeOffset.MinValue)) latest = snap;
         }
-        FromLog = null;
+        FromLog = latest;
         return switched;
     }
 
@@ -1568,11 +1568,17 @@ public static class ClaudeSettings
         try
         {
             if (!File.Exists(Paths.ClaudeSettings)) return null;
-            var node = JsonNode.Parse(File.ReadAllText(Paths.ClaudeSettings), documentOptions: ReadOptions);
-            return node?["statusLine"]?["command"] is JsonValue value && value.TryGetValue<string>(out var command) ? command : null;
+            var root = JsonNode.Parse(File.ReadAllText(Paths.ClaudeSettings), documentOptions: ReadOptions) as JsonObject;
+            return root?["statusLine"] is JsonObject line && line["command"] is JsonValue value && value.TryGetValue<string>(out var command) ? command : null;
         }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return null; }
+        // ArgumentException: 같은 이름이 두 번 적힌 설정
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException or ArgumentException) { return null; }
     }
+
+    /// 명령 안에서 AIUsageStatus 실행 파일을 적은 낱말(따옴표·`\ ` 가 섞여도 통째로). 직접 다른 명령과 이어 쓴 것도 알아본다. 맥 판과 같은 규칙
+    static readonly Regex ExeToken = new(@"(?:""[^""\n]*""|'[^'\n]*'|\\.|[^\s""'\\|;&<>()])+(?=\s+--statusline)", RegexOptions.CultureInvariant);
+    static Match FindExe(string command) =>
+        ExeToken.Match(command) is { Success: true } word && IsConnected(word.Value) ? word : Match.Empty;
 
     public static bool IsConnected(string? command) =>
         command is not null && command.Contains("AIUsageStatus", StringComparison.OrdinalIgnoreCase);
@@ -1585,8 +1591,11 @@ public static class ClaudeSettings
         if (!Directory.Exists(Paths.ClaudeDir)) return LinkState.NoClaudeCode;
         var command = CurrentCommand();
         if (!IsConnected(command)) return LinkState.NotConnected;
-        var exe = command!.Replace("--statusline", "").Trim().Trim('"');
-        return File.Exists(exe) ? LinkState.Connected : LinkState.Broken;
+        var token = FindExe(command!);
+        if (!token.Success) return LinkState.Broken;
+        var exe = token.Value.Replace("\"", "").Replace("'", "").Replace("\\ ", " ");
+        // /c/…·$HOME/… 처럼 적은 경로는 여기서 확인할 수 없으니 있는 것으로 보고 고치지 않는다
+        return !Path.IsPathFullyQualified(exe) || File.Exists(exe) ? LinkState.Connected : LinkState.Broken;
     }
 
     /// Claude 칸에 값이 하나도 없을 때 보일 이유
@@ -1615,18 +1624,26 @@ public static class ClaudeSettings
     }
 
     /// statusLine 만 바꾸고 나머지 설정은 그대로 둔다. 원래 파일은 settings.json.bak-날짜 로 남긴다.
+    /// 이 프로그램을 다른 명령과 이어 쓴 상태 표시줄이면 실행 파일 경로만 바꾼다.
     public static void Connect(string statusExe)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Paths.ClaudeSettings)!);
         var root = new JsonObject();
+        var command = CommandFor(statusExe);
         if (File.Exists(Paths.ClaudeSettings))
         {
-            var text = File.ReadAllText(Paths.ClaudeSettings);
+            string text;
+            try { text = File.ReadAllText(Paths.ClaudeSettings, new UTF8Encoding(false, throwOnInvalidBytes: true)); }
+            catch (DecoderFallbackException) { throw new InvalidDataException(T("settings.json 을 읽지 못했습니다(UTF-8 이 아니거나 권한 없음)")); }
             root = JsonNode.Parse(text, documentOptions: ReadOptions) as JsonObject
                    ?? throw new InvalidDataException(T("settings.json 이 JSON 객체가 아닙니다"));
+            try { _ = root.Count; }
+            catch (ArgumentException) { throw new InvalidDataException(T("settings.json 이 올바른 JSON 이 아닙니다")); }  // 같은 이름이 두 번 적힘
             File.Copy(Paths.ClaudeSettings, $"{Paths.ClaudeSettings}.bak-{DateTime.Now:yyyyMMdd-HHmmss}");
+            if (CurrentCommand() is { } current && FindExe(current) is { Success: true } old)
+                command = current[..old.Index] + command[..command.LastIndexOf(" --statusline", StringComparison.Ordinal)] + current[(old.Index + old.Length)..];
         }
-        root["statusLine"] = new JsonObject { ["type"] = "command", ["command"] = CommandFor(statusExe) };
+        root["statusLine"] = new JsonObject { ["type"] = "command", ["command"] = command };
         File.WriteAllText(Paths.ClaudeSettings, root.ToJsonString(new JsonSerializerOptions
         {
             WriteIndented = true,
@@ -2468,6 +2485,8 @@ internal sealed record AlertCandidate(AlertNotice Notice, AlertFile State);
 internal sealed class LimitAlerts
 {
     const long ResetNoticeGraceMs = 60 * 60_000L;
+    /// 부족했던 한도가 같은 창에서 이만큼 넘게 남으면 예정보다 일찍 초기화된 것으로 본다(출처마다 다른 몇 %p 차이로는 넘지 않는 값)
+    const int EarlyResetLeft = 80;
     static string FilePath => Path.Combine(UsageHistory.DirectoryPath,"alerts.json");
     internal AlertFile State { get; private set; } = new(1,new());
     readonly HashSet<string> cancellations = new();
@@ -2636,11 +2655,23 @@ internal sealed class LimitAlerts
                     if (newer || (newReset is null && w.ResetMs <= row.AtMs)) w = null;
                     else if (w.ResetMs <= now) continue;
                 }
+                var previousAt = w?.AtMs ?? now;
                 w ??= new();
                 w = w with { AtMs = row.AtMs, Anchor = w.Anchor ?? generation ?? newReset, ResetMs = newReset ?? w.ResetMs };
                 var measured = current.Where(e => e.ResetMs.HasValue).Select(e => (double?)e.Used).Max() ?? row.Used;
                 var used = provider == "claude" && newReset.HasValue ? Math.Max(row.Used,measured) : row.Used;
                 var left = 100-(int)Math.Floor(used);
+                if (w.Low.Length > 0 && left >= EarlyResetLeft)
+                {
+                    // 초기화 시각은 그대로인데 사용량만 되돌아갔다: 다시 부족해지면 또 알린다
+                    var waiting = w.Pending;
+                    var timely = now-previousAt <= ResetNoticeGraceMs;
+                    w = w with { Low = "", LowAtMs = null, Pending = false, Reset = waiting ? timely && !skipped ? "sent" : "skipped" : w.Reset };
+                    next.Windows[k] = w;
+                    if (waiting && timely)
+                        return new(new("reset",provider,account,m,T("{0} {1} 한도가 초기화됐습니다",title,label),
+                            left == 100 ? T("다시 100% 남았습니다.") : T("{0}% 남음",left),scope.Model),next);
+                }
                 if (left <= 10 && w.Low.Length == 0)
                 {
                     next.Windows[k] = w with { LowAtMs = row.AtMs, Low = skipped ? "skipped" : "sent", Pending = !skipped, Reset = skipped ? "skipped" : "pending" };
